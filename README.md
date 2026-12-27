@@ -1,0 +1,111 @@
+# agent-gate
+
+An open-source policy firewall that sits between an LLM agent and its tools.
+
+> **Status:** Day 1 skeleton (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, Docker setup, and CI pipeline. Policy evaluation, audit logging, demo agent, attack suite, approval UI, and metrics report are scheduled in Days 2–14 per [`SPEC.md`](SPEC.md).
+
+## Problem
+
+LLM agents invoke tools (files, email, HTTP, databases). A prompt injection hidden inside a document or web page can redirect the agent to misuse those tools—exfiltrating fake/real data, traversing directories, or hitting internal network addresses.
+
+**agent-gate** checks every proposed tool call against a declarative YAML policy **before** execution and returns `allow`, `deny`, or `needs_approval` with a reason and the matching `rule_id`. Unknown or unmatched calls are denied by default.
+
+## Architecture (Target Design)
+
+```mermaid
+flowchart LR
+    A[LLM Agent] -->|"tool call (agent_id, tool, args, context)"| B[agent-gate API / Library]
+    B --> C[YAML Policy Engine]
+    C -->|default deny| D{Decision}
+    D -->|allow| E[Tool Execution]
+    D -->|deny| F[Blocked + Reason]
+    D -->|needs_approval| G[SQLite Approval Queue]
+    G --> H[Minimal Approval UI]
+    B --> I[SQLite Audit Log]
+```
+
+## Quickstart
+
+### Local (Python 3.12)
+
+```powershell
+# Windows PowerShell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\uvicorn.exe agent_gate.app:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+# Linux / macOS
+python3.12 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/uvicorn agent_gate.app:app --host 127.0.0.1 --port 8000
+```
+
+The service boots cleanly in **Zero-Key Demo Mode** (`AGENT_GATE_MODE=demo`) without a `.env` file. Copy `.env.example` to `.env` if you want to override defaults.
+
+Verify health:
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+Expected response:
+
+```json
+{"status":"ok","service":"agent-gate","version":"0.1.0","mode":"demo"}
+```
+
+### Docker Compose
+
+```bash
+docker compose up --build
+```
+
+## Example Policy (Target Day 2 Schema)
+
+> Not yet enforced in Day 1; loader and validation land in Day 2 (`SPEC.md` milestones).
+
+```yaml
+default_action: deny
+tools:
+  read_file:
+    action: allow
+    allowed_roots: ["./sandbox"]
+  http_get:
+    action: allow
+    allowed_domains: ["example.com"]
+  send_email:
+    action: needs_approval
+    allowed_recipients: ["@example.com"]
+```
+
+## Verification Matrix (Day 1)
+
+This table distinguishes checks executed locally from checks executed only in CI:
+
+| Check | Verified Locally (Windows, Python 3.12.10 `.venv`) | Verified in GitHub Actions CI (`ubuntu-latest`) |
+| --- | --- | --- |
+| `ruff check src tests` | Yes | Yes |
+| `ruff format --check src tests` | Yes | Yes |
+| `mypy src tests` (`strict = true`) | Yes | Yes |
+| `pytest` + coverage (`>=85%`) | Yes | Yes |
+| `pip-audit` dependency scan | Yes | Yes |
+| Live `uvicorn` `/health` HTTP check | Yes | Covered by container smoke test |
+| `docker compose config -q` | **No** (Docker CLI not installed locally) | Yes |
+| `docker build` + container `/health` smoke test | **No** (Docker CLI not installed locally) | Yes |
+
+## Results & Benchmarks
+
+Pending Days 7–13 (attack suite of 30+ labeled cases, benign baseline, false-positive rate, and latency benchmark).
+
+## Current Limitations
+
+- Day 1 only exposes `GET /health` and validated runtime settings. No tool-call gating is enforced yet.
+- Even when complete, a deterministic policy firewall cannot catch every semantic prompt injection or compromise outside its interception boundary. Full analysis will live in `docs/LIMITATIONS.md` and `docs/THREAT_MODEL.md` (Day 14).
+
+## Documentation
+
+- [`SPEC.md`](SPEC.md) — Single source of truth and Day 1–14 milestones
+- [`docs/DECISIONS.md`](docs/DECISIONS.md) — Architecture and engineering decisions
+- [`docs/DAILY_LOG.md`](docs/DAILY_LOG.md) — Daily progress, blockers, and next steps
