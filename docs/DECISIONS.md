@@ -31,3 +31,22 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 ### 7. CI-only Docker verification on Day 1
 - **Decision:** Docker CLI is not installed on the local Windows machine, so Docker verification (`docker compose config -q`, `docker build`, and a container `/health` smoke test) runs in a dedicated GitHub Actions job (`docker-smoke`).
 - **Why:** Provides real container build/boot evidence without claiming unrun local tests. Both `README.md` and `docs/DAILY_LOG.md` state this split explicitly.
+
+## 2026-12-28 — Day 2
+
+### 8. Strict, frozen, forbid-extra Pydantic v2 policy models
+- **Decision:** Configure `Policy`, `PolicyRule`, and `RateLimit` with `ConfigDict(extra="forbid", frozen=True, strict=True)`.
+- **Why:** Rejects typos and unknown fields immediately (so a misspelled field cannot silently weaken a policy), prevents type coercion surprises such as `true` being accepted as `int`, and makes loaded policies immutable against accidental attribute reassignment.
+
+### 9. Pin `default_action` to `Literal["deny"]` and separate empty files from empty-rule policies
+- **Decision:** Restrict `Policy.default_action` to `Literal["deny"] = "deny"`, allow `{}` / `rules: []` to load as a deny-everything policy (`denies_all == True`), and reject truly empty files (0 bytes, whitespace, or comments only where `yaml.safe_load` returns `None`).
+- **Why:** Makes it impossible to weaken the default fallback via config, while failing closed if a policy file is accidentally truncated or blank.
+
+### 10. Leak-free `PolicyLoadError` messages with `from None`
+- **Decision:** Report only known schema field names, integer indices, `<key>` placeholders for dynamic/unknown keys, static validator messages, and generic I/O/YAML errors. Suppress exception chaining with `raise ... from None`.
+- **Why:** Pydantic's default `ValidationError` embeds `input_value`, and PyYAML's `YAMLError` can quote source lines. Stripping both prevents accidental policy contents or secrets from appearing in logs or HTTP responses.
+
+### 11. Size-capped regular-file loading with `yaml.safe_load`
+- **Decision:** Enforce `MAX_POLICY_BYTES = 64 * 1024` (64 KiB) using `os.fstat` on the open file descriptor plus a bounded `handle.read(max_bytes + 1)` read, and parse YAML exclusively with `yaml.safe_load`.
+- **Why:** Avoids loading huge files or non-regular paths (directories/devices) into memory and blocks arbitrary Python object constructors.
+- **Known limits:** PyYAML's `yaml.safe_load` still silently overwrites duplicate keys in the same mapping and expands YAML anchors/aliases (partially bounded by the 64 KiB cap). Tracked honestly for future hardening.

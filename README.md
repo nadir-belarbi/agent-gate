@@ -2,7 +2,7 @@
 
 An open-source policy firewall that sits between an LLM agent and its tools.
 
-> **Status:** Day 1 skeleton (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, Docker setup, and CI pipeline. Policy evaluation, audit logging, demo agent, attack suite, approval UI, and metrics report are scheduled in Days 2–14 per [`SPEC.md`](SPEC.md).
+> **Status:** Day 2 (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, strict Pydantic v2 policy schema, safe YAML policy loader (`src/agent_gate/policy/`), example policy (`policies/example.yaml`), Docker setup, and CI pipeline. Rule evaluation, audit logging, demo agent, attack suite, approval UI, and metrics report are scheduled in Days 3–14 per [`SPEC.md`](SPEC.md).
 
 ## Problem
 
@@ -62,25 +62,42 @@ Expected response:
 docker compose up --build
 ```
 
-## Example Policy (Target Day 2 Schema)
+## Example Policy (Day 2 Schema)
 
-> Not yet enforced in Day 1; loader and validation land in Day 2 (`SPEC.md` milestones).
+> Validated by `agent_gate.policy.load_policy` (`policies/example.yaml`). Rule evaluation lands in Day 3 (`SPEC.md` milestones).
 
 ```yaml
+version: 1
 default_action: deny
-tools:
-  read_file:
+require_approval_for_writes: true
+
+rules:
+  - id: read-sandbox-files
+    tool: read_file
     action: allow
-    allowed_roots: ["./sandbox"]
-  http_get:
+    allowed_paths: ["./sandbox"]
+    forbidden_args: ["follow_symlinks"]
+    sensitivity_labels: ["public", "internal"]
+    rate_limit:
+      max_calls: 30
+      window_seconds: 60
+
+  - id: http-get-example-domain
+    tool: http_get
     action: allow
     allowed_domains: ["example.com"]
-  send_email:
+    allowed_args:
+      method: ["GET"]
+
+  - id: email-requires-approval
+    tool: send_email
     action: needs_approval
+    is_write: true
     allowed_recipients: ["@example.com"]
+    forbidden_args: ["bcc"]
 ```
 
-## Verification Matrix (Day 1)
+## Verification Matrix (Day 2)
 
 This table distinguishes checks executed locally from checks executed only in CI:
 

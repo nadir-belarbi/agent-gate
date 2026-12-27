@@ -1,0 +1,50 @@
+# Example declarative policy for agent-gate (Day 2 schema).
+# All targets and domains are harmless placeholders.
+version: 1
+default_action: deny
+require_approval_for_writes: true
+
+rules:
+  - id: read-sandbox-files
+    tool: read_file
+    action: allow
+    description: Allow reading files inside the local sandbox directory.
+    allowed_paths:
+      - "./sandbox"
+    forbidden_args:
+      - "follow_symlinks"
+    sensitivity_labels:
+      - public
+      - internal
+    rate_limit:
+      max_calls: 30
+      window_seconds: 60
+
+  - id: http-get-example-domain
+    tool: http_get
+    action: allow
+    description: Allow outbound GET requests only to example.com.
+    allowed_domains:
+      - "example.com"
+    allowed_args:
+      method:
+        - "GET"
+    rate_limit:
+      max_calls: 10
+      window_seconds: 60
+
+  - id: email-requires-approval
+    tool: send_email
+    action: needs_approval
+    description: Require human approval before sending email to example.com addresses.
+    is_write: true
+    allowed_recipients:
+      - "@example.com"
+    forbidden_args:
+      - "bcc"
+    sensitivity_labels:
+      - public
+      - internal
+    rate_limit:
+      max_calls: 5
+      window_seconds: 300
