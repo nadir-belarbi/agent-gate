@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality-and-tests:
+    name: quality-and-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check src tests
+
+      - name: Check formatting with ruff
+        run: ruff format --check src tests
+
+      - name: Type check with mypy
+        run: mypy src tests
+
+      - name: Run tests with coverage gate
+        run: pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85
+
+      - name: Dependency vulnerability scan
+        run: pip-audit
+
+  docker-smoke:
+    name: docker-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
+
+      - name: Build Docker image
+        run: docker build -t agent-gate:ci .
+
+      - name: Run container health smoke test
+        run: |
+          docker run -d --name agent-gate-ci -p 127.0.0.1:8000:8000 agent-gate:ci
+          trap 'docker rm -f agent-gate-ci >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 15); do
+            if BODY=$(curl -sf http://127.0.0.1:8000/health); then
+              echo "Health response: $BODY"
+              python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["status"] == "ok", d; assert d["service"] == "agent-gate", d' "$BODY"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container failed health check. Logs:"
+          docker logs agent-gate-ci
+          exit 1
