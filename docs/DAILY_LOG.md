@@ -20,3 +20,30 @@
 
 ### Next Step (Day 2)
 - Define the YAML policy schema (Pydantic v2 models) and loader (`src/agent_gate/policy/`) with unit tests for valid and invalid policies, default deny, and example policy file.
+
+## Day 2 — 2026-12-28
+
+### Shipped
+- Added strict Pydantic v2 policy schema (`src/agent_gate/policy/schema.py`): `Policy`, `PolicyRule`, `RateLimit`, `DecisionAction`, and `SensitivityLabel`.
+  - All models set `ConfigDict(extra="forbid", frozen=True, strict=True)` so typos or unknown fields cannot silently weaken a policy.
+  - `default_action` is pinned to `Literal["deny"] = "deny"`, and a policy with no rules loads with `denies_all == True`.
+  - Each rule requires a unique, format-validated `id`; duplicate IDs are rejected.
+- Added safe YAML loader (`src/agent_gate/policy/loader.py`): `load_policy`, `load_policy_text`, `PolicyLoadError`, and `MAX_POLICY_BYTES` (64 KiB).
+  - Loads YAML exclusively with `yaml.safe_load`.
+  - Checks regular-file type and file size via `os.fstat` plus bounded read (`max_bytes + 1`) before decoding UTF-8.
+  - Formats validation, YAML, and I/O errors without file contents, raw snippets, or untrusted key names, using `raise ... from None` to avoid traceback leakage.
+- Exported public API from `src/agent_gate/policy/__init__.py`.
+- Added harmless example policy (`policies/example.yaml`) using placeholder targets (`./sandbox`, `example.com`, `@example.com`).
+- Added unit tests (`tests/test_policy.py`) covering valid loading, empty-rules deny-all policies, weakened default action rejection, frozen models, malformed YAML, empty/whitespace/comment files, missing files, directory paths, non-UTF-8 files, oversized files/text, non-mapping roots, unknown keys, wrong types, duplicate rule IDs, invalid IDs/tools, `yaml.safe_load` enforcement on Python tags, and error-message secret non-leakage.
+- Updated `README.md` example policy and status, and recorded Day 2 design choices in `docs/DECISIONS.md`.
+
+### Verified
+- **Locally (Windows, Python 3.12.10 `.venv`):** `ruff check src tests` (passed), `ruff format --check src tests` (9 files formatted), `mypy src tests` (strict, 0 issues in 9 files), `pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85` (58 passed, 96.14% coverage), and `pip-audit` (no known vulnerabilities found).
+- **GitHub Actions CI only (`ubuntu-latest`):** `docker compose config -q`, `docker build`, container `/health` smoke test, and the Linux Python CI run. (Docker CLI is not installed locally.)
+
+### Blocked / Notes
+- Docker CLI is still not installed on the local Windows machine; container build and health smoke tests run in GitHub Actions CI only.
+- PyYAML's `yaml.safe_load` silently keeps the last occurrence of duplicate YAML keys and expands YAML anchors/aliases (mitigated partially by the 64 KiB input size cap; noted in `docs/DECISIONS.md`).
+
+### Next Step (Day 3)
+- Implement rule evaluation (`allow` / `deny` / `needs_approval`) with default deny and unit tests (`src/agent_gate/policy/engine.py` or `evaluator.py`).
