@@ -47,3 +47,29 @@
 
 ### Next Step (Day 3)
 - Implement rule evaluation (`allow` / `deny` / `needs_approval`) with default deny and unit tests (`src/agent_gate/policy/engine.py` or `evaluator.py`).
+
+## Day 3 — 2026-12-29
+
+### Shipped
+- Added pure, deterministic, fail-closed rule evaluator (`src/agent_gate/policy/evaluator.py`): `evaluate`, `validate_request`, `ToolCallRequest`, `Decision`, and `RequestValidationError`.
+  - `ToolCallRequest` and `Decision` use `ConfigDict(extra="forbid", frozen=True, strict=True)` and reject wildcard `"*"` or malformed tool/agent IDs on requests.
+  - Empty policies and unmatched tool calls return `deny` with `rule_id=None` and static reasons.
+  - Multiple matching rules resolve strictly as `deny > needs_approval > allow` regardless of rule order; ties select the first matching rule deterministically.
+  - Exact matching only (`rule.tool == request.tool or rule.tool == "*"`); no case folding, trimming, or partial matching.
+  - Matching non-`deny` rules carrying unenforced Day 4/11 constraints (`allowed_args`, `forbidden_args`, `allowed_paths`, `allowed_domains`, `allowed_recipients`, `sensitivity_labels`, `rate_limit`) fail closed to `deny` rather than returning a plain `allow`.
+  - Write rules (`is_write=True`, `action="allow"`) escalate to `needs_approval` when `policy.require_approval_for_writes` is `True`.
+  - Invalid runtime inputs and unexpected evaluation errors fail closed to `deny` with static reasons; `validate_request` strips untrusted keys/values and uses `raise ... from None`.
+- Exported `Decision`, `RequestValidationError`, `ToolCallRequest`, `evaluate`, and `validate_request` from `src/agent_gate/policy/__init__.py`.
+- Added unit tests (`tests/test_evaluator.py`) covering each action, wildcard and exact matches, empty policy, default deny, all precedence combinations in both orders, tie-breaking, write escalation, unenforced constraint fail-closed behavior (including `policies/example.yaml`), near-miss tool names, invalid requests, runtime fail-closed behavior, immutability, non-mutation, and secret non-leakage.
+- Updated `README.md` status and Verification Matrix heading, and recorded Day 3 design choices in `docs/DECISIONS.md`.
+
+### Verified
+- **Locally (Windows, Python 3.12.10 `.venv`):** `ruff check src tests` (passed), `ruff format --check src tests` (11 files formatted), `mypy src tests` (strict, 0 issues in 11 files), `pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85` (123 passed, `evaluator.py` at 100% statement and branch coverage, 97.49% total coverage), and `pip-audit` (no known vulnerabilities found).
+- **GitHub Actions CI only (`ubuntu-latest`):** `docker compose config -q`, `docker build`, container `/health` smoke test, and the Linux Python CI run. (Docker CLI is not installed locally.)
+
+### Blocked / Notes
+- Docker CLI is still not installed on the local Windows machine; container build and health smoke tests run in GitHub Actions CI only.
+- Rules with Day 4/11 constraints (including all 3 rules in `policies/example.yaml`) intentionally fail closed to `deny` until those evaluators land.
+
+### Next Step (Day 4)
+- Implement path, domain, recipient, and argument rule enforcement in the policy engine with unit tests.

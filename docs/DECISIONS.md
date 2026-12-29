@@ -50,3 +50,25 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 - **Decision:** Enforce `MAX_POLICY_BYTES = 64 * 1024` (64 KiB) using `os.fstat` on the open file descriptor plus a bounded `handle.read(max_bytes + 1)` read, and parse YAML exclusively with `yaml.safe_load`.
 - **Why:** Avoids loading huge files or non-regular paths (directories/devices) into memory and blocks arbitrary Python object constructors.
 - **Known limits:** PyYAML's `yaml.safe_load` still silently overwrites duplicate keys in the same mapping and expands YAML anchors/aliases (partially bounded by the 64 KiB cap). Tracked honestly for future hardening.
+
+## 2026-12-29 — Day 3
+
+### 12. Pure, deterministic, fail-closed rule evaluator with strict precedence
+- **Decision:** Implement `evaluate(policy: Policy, request: ToolCallRequest) -> Decision` in `src/agent_gate/policy/evaluator.py` with no I/O, no global state, and no mutation of inputs. Precedence is strictly `deny > needs_approval > allow` regardless of rule order; ties among rules with the same highest-precedence effective action select the first matching rule in `policy.rules`.
+- **Why:** Prevents accidental rule-order bugs from allowing a call that another matching rule denies or gates for approval, while keeping tie-breaking deterministic.
+
+### 13. Unenforced rule constraints fail closed to `deny`
+- **Decision:** When a matching rule whose action is `allow` or `needs_approval` defines any constraint not yet enforced (`allowed_args`, `forbidden_args`, `allowed_paths`, `allowed_domains`, `allowed_recipients`, `sensitivity_labels`, or `rate_limit`), `evaluate()` returns `deny` with `rule_id=rule.id` and static reason `REASON_UNENFORCED_CONSTRAINT`. Explicit `deny` rules keep `REASON_MATCHED_DENY`.
+- **Why:** Silently ignoring constraints would turn scoped rules (such as `policies/example.yaml`) into blanket allows. Failing closed preserves security until Days 4 and 11 enforce each constraint.
+
+### 14. Write approval escalation (`is_write` + `require_approval_for_writes`)
+- **Decision:** When `policy.require_approval_for_writes` is `True` and a matching unconstrained rule has `is_write=True` and `action="allow"`, its effective action escalates to `needs_approval`. Explicit `deny` remains `deny`.
+- **Why:** Enforces the policy-level "write actions require approval" invariant consistently during evaluation rather than relying only on YAML authors.
+
+### 15. Exact tool matching and concrete request tool names
+- **Decision:** Match rules strictly by `rule.tool == request.tool or rule.tool == "*"` with no case folding, trimming, or partial matching. `ToolCallRequest.tool` rejects `"*"` and whitespace via `_CONCRETE_TOOL_RE`.
+- **Why:** Eliminates ambiguity between wildcards and real tool calls and prevents case/whitespace tricks from bypassing or accidentally matching rules.
+
+### 16. Fail-closed runtime guard and leak-free `validate_request()`
+- **Decision:** `evaluate()` checks `isinstance(policy, Policy)` and `isinstance(request, ToolCallRequest)` and wraps `_evaluate_validated()` in a catch-all returning `Decision(action="deny", rule_id=None, reason=...)` with static messages. `validate_request()` formats Pydantic errors using only known field names and `<key>` placeholders with `raise ... from None`.
+- **Why:** Invalid runtime inputs, unexpected internal bugs, or malformed requests can never result in `allow` or leak sensitive argument values in reasons, errors, or tracebacks.

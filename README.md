@@ -2,7 +2,7 @@
 
 An open-source policy firewall that sits between an LLM agent and its tools.
 
-> **Status:** Day 2 (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, strict Pydantic v2 policy schema, safe YAML policy loader (`src/agent_gate/policy/`), example policy (`policies/example.yaml`), Docker setup, and CI pipeline. Rule evaluation, audit logging, demo agent, attack suite, approval UI, and metrics report are scheduled in Days 3–14 per [`SPEC.md`](SPEC.md).
+> **Status:** Day 3 (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, strict Pydantic v2 policy schema, safe YAML policy loader, pure fail-closed rule evaluator (`src/agent_gate/policy/`), example policy (`policies/example.yaml`), Docker setup, and CI pipeline. Path/domain/argument constraint enforcement, audit logging, demo agent, attack suite, approval UI, rate limits, and metrics report are scheduled in Days 4–14 per [`SPEC.md`](SPEC.md).
 
 ## Problem
 
@@ -64,7 +64,7 @@ docker compose up --build
 
 ## Example Policy (Day 2 Schema)
 
-> Validated by `agent_gate.policy.load_policy` (`policies/example.yaml`). Rule evaluation lands in Day 3 (`SPEC.md` milestones).
+> Validated by `agent_gate.policy.load_policy` (`policies/example.yaml`). Basic rule evaluation with default deny and precedence lands in Day 3; rules with Day 4/11 constraints fail closed to `deny` until those checks are implemented (`SPEC.md` milestones).
 
 ```yaml
 version: 1
@@ -97,7 +97,7 @@ rules:
     forbidden_args: ["bcc"]
 ```
 
-## Verification Matrix (Day 2)
+## Verification Matrix (Day 3)
 
 This table distinguishes checks executed locally from checks executed only in CI:
 
