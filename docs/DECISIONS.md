@@ -78,3 +78,22 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 ### 17. Reject duplicate YAML keys, anchors, and aliases in the policy loader
 - **Decision:** Replace `yaml.safe_load` with a `_StrictSafeLoader(yaml.SafeLoader)` subclass that rejects any YAML anchor or alias in `compose_node()` and any duplicate mapping key in `construct_mapping()` (without calling `flatten_mapping()`).
 - **Why:** Once constraint enforcement lands on Day 4, a duplicate key silently overwriting a constraint (such as `allowed_paths` or `action`) is a direct security bug, and anchors/aliases add expansion and obfuscation risks. Resolves the known limit documented in Decision 11.
+
+## 2026-12-30 — Day 4
+
+### 18. Pure lexical constraint matchers with zero filesystem access (`matchers.py`)
+- **Decision:** Implement path, domain/URL, recipient, and argument matchers in `src/agent_gate/policy/matchers.py` with zero filesystem or network I/O. Paths must already be canonical (no normalization-and-accept, no leading `//`, no `:` colons, no segments ending in `.` or space, no `..`, no backslashes, no `%`, no control characters). URLs reject backslashes, whitespace, control characters, and non-ASCII before `urllib.parse.urlsplit`; `url`/`urls` require `http` or `https`, while `domain`/`host` accept bare ASCII DNS hostnames only. `*.example.com` matches subdomains only (never `example.com` itself). Recipients require a single strict ASCII `local@domain` address.
+- **Why:** Guarantees identical deterministic behavior on Windows and Linux without touching the host filesystem or DNS.
+- **Known limits:** Because the evaluator never inspects the filesystem, it cannot detect symlinks inside an allowed directory pointing outside the allow-listed root. Tool implementations must enforce symlink/OS-level checks at execution time (tracked for `docs/LIMITATIONS.md`).
+
+### 19. Explicit per-tool argument schemas and fail-closed unknown keys
+- **Decision:** Define `TOOL_ARG_SCHEMAS` for `read_file`, `http_get`, and `send_email`. On any rule with `allowed_paths`, `allowed_domains`, or `allowed_recipients`, any argument key not explicitly known for that tool (or declared in `rule.allowed_args`) fails closed to `deny`. Wildcard (`"*"`) or unknown tools carrying resource constraints also fail closed to `deny`. `forbidden_args` compares keys after `.strip().casefold()`.
+- **Why:** Prevents parameter smuggling (e.g., passing an unexpected key like `reply_to` or `BCC` / `" bcc "`) from bypassing resource or argument checks.
+
+### 20. Veto semantics on constraint violations (intersection of multiple `allow` rules)
+- **Decision:** When a matching `allow` or `needs_approval` rule fails a constraint (missing, wrong type, unparseable, or disallowed value), it yields an effective `deny` (`REASON_CONSTRAINT_VIOLATION`) rather than being skipped. Under strict `deny > needs_approval > allow` precedence, this prevents any constraint violation from falling through to a broader `allow` rule (such as `tool: "*"`).
+- **Trade-off:** Two separate constrained `allow` rules for the same tool intersect rather than union (for example, one rule with `allowed_paths: ["/data"]` and another with `allowed_paths: ["/scratch"]` will deny both `/data/a.txt` and `/scratch/b.txt`). Policy authors should place multiple allowed roots in a single rule's `allowed_paths` list.
+
+### 21. Reject `deny` rules with constraints in the schema/loader
+- **Decision:** `PolicyRule` rejects any rule with `action: "deny"` that also sets `allowed_args`, `forbidden_args`, `allowed_paths`, `allowed_domains`, `allowed_recipients`, `sensitivity_labels`, or `rate_limit`.
+- **Why:** Because a `deny` rule must never become easier to bypass when constraints are added, constraints on a `deny` rule would either be silently ignored (misleading policy authors) or weaken the deny. Rejecting them at load time eliminates the ambiguity.

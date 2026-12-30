@@ -2,7 +2,7 @@
 
 An open-source policy firewall that sits between an LLM agent and its tools.
 
-> **Status:** Day 3 (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, strict Pydantic v2 policy schema, safe YAML policy loader, pure fail-closed rule evaluator (`src/agent_gate/policy/`), example policy (`policies/example.yaml`), Docker setup, and CI pipeline. Path/domain/argument constraint enforcement, audit logging, demo agent, attack suite, approval UI, rate limits, and metrics report are scheduled in Days 4–14 per [`SPEC.md`](SPEC.md).
+> **Status:** Day 4 (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, strict Pydantic v2 policy schema, hardened YAML loader (rejects duplicate keys, anchors/aliases, and constrained `deny` rules), pure fail-closed rule evaluator with Day 4 path/domain/recipient/argument constraint enforcement (`src/agent_gate/policy/`), example policy (`policies/example.yaml`), Docker setup, and CI pipeline. Gate API + SQLite audit log, demo agent, attack suite, approval UI, rate limits, and metrics report are scheduled in Days 5–14 per [`SPEC.md`](SPEC.md).
 
 ## Problem
 
@@ -64,7 +64,7 @@ docker compose up --build
 
 ## Example Policy (Day 2 Schema)
 
-> Validated by `agent_gate.policy.load_policy` (`policies/example.yaml`). Basic rule evaluation with default deny and precedence lands in Day 3; rules with Day 4/11 constraints fail closed to `deny` until those checks are implemented (`SPEC.md` milestones).
+> Validated by `agent_gate.policy.load_policy` (`policies/example.yaml`). Day 4 enforces `allowed_paths`, `allowed_domains`, `allowed_recipients`, `allowed_args`, and `forbidden_args` with fail-closed veto semantics; rules defining `rate_limit` (Day 11) or `sensitivity_labels` still fail closed to `deny` until those checks land (`SPEC.md` milestones).
 
 ```yaml
 version: 1
@@ -97,7 +97,7 @@ rules:
     forbidden_args: ["bcc"]
 ```
 
-## Verification Matrix (Day 3)
+## Verification Matrix (Day 4)
 
 This table distinguishes checks executed locally from checks executed only in CI:
 
@@ -118,7 +118,8 @@ Pending Days 7–13 (attack suite of 30+ labeled cases, benign baseline, false-p
 
 ## Current Limitations
 
-- Day 1 only exposes `GET /health` and validated runtime settings. No tool-call gating is enforced yet.
+- Through Day 4, the HTTP server only exposes `GET /health`; the Gate API and SQLite audit log land on Day 5, and `rate_limit` / `sensitivity_labels` remain fail-closed until their milestones.
+- Path matching is purely lexical (zero filesystem access) so Windows and Linux behave identically; symlinks inside an allowed directory cannot be detected at policy-evaluation time and must be guarded by tool execution.
 - Even when complete, a deterministic policy firewall cannot catch every semantic prompt injection or compromise outside its interception boundary. Full analysis will live in `docs/LIMITATIONS.md` and `docs/THREAT_MODEL.md` (Day 14).
 
 ## Documentation
