@@ -11,6 +11,7 @@ import yaml
 from pydantic import ValidationError
 
 from agent_gate.policy.schema import (
+    DENY_RULE_CONSTRAINTS_MESSAGE,
     DUPLICATE_RULE_ID_MESSAGE,
     INVALID_RULE_ID_MESSAGE,
     INVALID_TOOL_NAME_MESSAGE,
@@ -25,6 +26,7 @@ _KNOWN_FIELDS: frozenset[str] = frozenset(
     (*Policy.model_fields, *PolicyRule.model_fields, *RateLimit.model_fields)
 )
 _SAFE_VALUE_ERRORS: tuple[str, ...] = (
+    DENY_RULE_CONSTRAINTS_MESSAGE,
     DUPLICATE_RULE_ID_MESSAGE,
     INVALID_RULE_ID_MESSAGE,
     INVALID_TOOL_NAME_MESSAGE,
