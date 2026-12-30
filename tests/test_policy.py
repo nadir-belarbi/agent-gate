@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 import yaml
@@ -18,6 +17,7 @@ from agent_gate.policy import (
     load_policy,
     load_policy_text,
 )
+from agent_gate.policy.loader import _StrictSafeLoader
 
 SENTINEL_VALUE = "FAKE_TOKEN_NOT_REAL_DO_NOT_LEAK"
 EXAMPLE_POLICY_PATH = Path(__file__).resolve().parent.parent / "policies" / "example.yaml"
@@ -302,13 +302,102 @@ def test_invalid_rule_id_or_tool_rejected_without_leaking_value(
     assert SENTINEL_VALUE not in str(exc_info.value)
 
 
-def test_unsafe_yaml_tags_are_rejected_by_safe_load() -> None:
+def test_unsafe_yaml_tags_are_rejected_by_strict_safe_loader() -> None:
+    assert issubclass(_StrictSafeLoader, yaml.SafeLoader)
     payload = '!!python/object/apply:os.system ["echo unsafe"]\n'
 
-    with (
-        patch("agent_gate.policy.loader.yaml.safe_load", wraps=yaml.safe_load) as spy,
-        pytest.raises(PolicyLoadError, match="malformed YAML"),
-    ):
+    with pytest.raises(PolicyLoadError, match="malformed YAML") as exc_info:
         load_policy_text(payload)
 
-    spy.assert_called_once()
+    assert exc_info.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "raw_yaml",
+    [
+        ("default_action: deny\ndefault_action: deny\n"),
+        (
+            "rules:\n"
+            "  - id: r1\n"
+            "    tool: read_file\n"
+            "    action: allow\n"
+            "    allowed_paths:\n"
+            "      - ./sandbox\n"
+            "    allowed_paths:\n"
+            "      - /\n"
+        ),
+        (
+            "rules:\n"
+            "  - id: r1\n"
+            "    tool: http_get\n"
+            "    action: allow\n"
+            "    allowed_args:\n"
+            "      method: [GET]\n"
+            "      method: [POST]\n"
+        ),
+        (
+            "rules:\n"
+            "  - id: r1\n"
+            "    tool: read_file\n"
+            "    action: allow\n"
+            f'    "{SENTINEL_VALUE}": 1\n'
+            f"    {SENTINEL_VALUE}: 2\n"
+        ),
+    ],
+)
+def test_duplicate_yaml_keys_are_rejected_without_leaking(raw_yaml: str) -> None:
+    with pytest.raises(PolicyLoadError, match="duplicate YAML keys") as exc_info:
+        load_policy_text(raw_yaml)
+
+    assert SENTINEL_VALUE not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "raw_yaml",
+    [
+        (
+            "defaults: &base\n"
+            "  action: allow\n"
+            "rules:\n"
+            "  - <<: *base\n"
+            "    id: r1\n"
+            "    tool: read_file\n"
+        ),
+        (f"rules:\n  - id: &{SENTINEL_VALUE} r1\n    tool: read_file\n    action: allow\n"),
+        (
+            "rules:\n"
+            "  - id: r1\n"
+            "    tool: read_file\n"
+            "    action: allow\n"
+            "    allowed_paths: &paths\n"
+            "      - ./sandbox\n"
+        ),
+        (f"rules: *{SENTINEL_VALUE}\n"),
+        ("a: &a [lol, lol]\nb: &b [*a, *a]\nc: &c [*b, *b]\n"),
+    ],
+)
+def test_yaml_anchors_and_aliases_are_rejected_without_leaking(raw_yaml: str) -> None:
+    with pytest.raises(PolicyLoadError, match="anchors or aliases") as exc_info:
+        load_policy_text(raw_yaml)
+
+    assert SENTINEL_VALUE not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+
+def test_unhashable_yaml_mapping_key_is_rejected() -> None:
+    raw_yaml = "[1, 2]: value\n"
+
+    with pytest.raises(PolicyLoadError, match="malformed YAML") as exc_info:
+        load_policy_text(raw_yaml)
+
+    assert exc_info.value.__cause__ is None
+
+
+def test_yaml_merge_key_without_alias_is_rejected() -> None:
+    raw_yaml = "rules:\n  - <<: {action: allow}\n    id: r1\n    tool: read_file\n"
+
+    with pytest.raises(PolicyLoadError, match="malformed YAML") as exc_info:
+        load_policy_text(raw_yaml)
+
+    assert exc_info.value.__cause__ is None

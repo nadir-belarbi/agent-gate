@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Hashable
 from pathlib import Path
 
 import yaml
@@ -36,6 +37,58 @@ class PolicyLoadError(ValueError):
     Error messages intentionally exclude file contents, raw YAML snippets,
     and untrusted key names so secrets are never leaked in logs or responses.
     """
+
+
+class _AnchorOrAliasError(yaml.YAMLError):
+    """Internal sentinel raised when a YAML anchor or alias is encountered."""
+
+
+class _DuplicateKeyError(yaml.YAMLError):
+    """Internal sentinel raised when a YAML mapping contains duplicate keys."""
+
+
+class _StrictSafeLoader(yaml.SafeLoader):
+    """PyYAML SafeLoader that rejects anchors, aliases, and duplicate mapping keys."""
+
+    def compose_node(
+        self,
+        parent: yaml.Node | None,
+        index: yaml.Node | int | None,
+    ) -> yaml.Node:
+        if self.check_event(yaml.AliasEvent) or self.anchors:
+            raise _AnchorOrAliasError
+        node = super().compose_node(parent, index)
+        if self.anchors:
+            raise _AnchorOrAliasError
+        return node
+
+    def construct_mapping(
+        self,
+        node: yaml.MappingNode,
+        deep: bool = False,
+    ) -> dict[Hashable, object]:
+        mapping: dict[Hashable, object] = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, Hashable):
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    "found unhashable key",
+                    key_node.start_mark,
+                )
+            if key in mapping:
+                raise _DuplicateKeyError
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def _parse_yaml_strict(raw_text: str) -> object:
+    loader = _StrictSafeLoader(raw_text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
 
 
 def _validate_max_bytes(max_bytes: int) -> None:
@@ -87,7 +140,7 @@ def _format_validation_error(exc: ValidationError) -> str:
 
 
 def load_policy_text(raw_text: str, *, max_bytes: int = MAX_POLICY_BYTES) -> Policy:
-    """Parse and validate a YAML policy document from text using ``yaml.safe_load``."""
+    """Parse and validate a YAML policy document using a strict SafeLoader."""
     _validate_max_bytes(max_bytes)
 
     if len(raw_text.encode("utf-8")) > max_bytes:
@@ -97,7 +150,11 @@ def load_policy_text(raw_text: str, *, max_bytes: int = MAX_POLICY_BYTES) -> Pol
         raise PolicyLoadError("Policy file is empty.")
 
     try:
-        data = yaml.safe_load(raw_text)
+        data = _parse_yaml_strict(raw_text)
+    except _AnchorOrAliasError:
+        raise PolicyLoadError("Policy file must not use YAML anchors or aliases.") from None
+    except _DuplicateKeyError:
+        raise PolicyLoadError("Policy file contains duplicate YAML keys.") from None
     except yaml.YAMLError:
         raise PolicyLoadError("Policy file contains malformed YAML.") from None
 

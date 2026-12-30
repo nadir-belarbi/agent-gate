@@ -72,3 +72,9 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 ### 16. Fail-closed runtime guard and leak-free `validate_request()`
 - **Decision:** `evaluate()` checks `isinstance(policy, Policy)` and `isinstance(request, ToolCallRequest)` and wraps `_evaluate_validated()` in a catch-all returning `Decision(action="deny", rule_id=None, reason=...)` with static messages. `validate_request()` formats Pydantic errors using only known field names and `<key>` placeholders with `raise ... from None`.
 - **Why:** Invalid runtime inputs, unexpected internal bugs, or malformed requests can never result in `allow` or leak sensitive argument values in reasons, errors, or tracebacks.
+
+## 2026-12-30 — Day 4 (Pre-work)
+
+### 17. Reject duplicate YAML keys, anchors, and aliases in the policy loader
+- **Decision:** Replace `yaml.safe_load` with a `_StrictSafeLoader(yaml.SafeLoader)` subclass that rejects any YAML anchor or alias in `compose_node()` and any duplicate mapping key in `construct_mapping()` (without calling `flatten_mapping()`).
+- **Why:** Once constraint enforcement lands on Day 4, a duplicate key silently overwriting a constraint (such as `allowed_paths` or `action`) is a direct security bug, and anchors/aliases add expansion and obfuscation risks. Resolves the known limit documented in Decision 11.
