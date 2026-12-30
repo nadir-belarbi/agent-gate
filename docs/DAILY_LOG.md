@@ -73,3 +73,33 @@
 
 ### Next Step (Day 4)
 - Implement path, domain, recipient, and argument rule enforcement in the policy engine with unit tests.
+
+## Day 4 — 2026-12-30
+
+### Shipped
+- **Pre-work PR #5 (`fix/strict-yaml-loader`):** Replaced `yaml.safe_load` with `_StrictSafeLoader(yaml.SafeLoader)` in `src/agent_gate/policy/loader.py` to reject duplicate YAML keys, anchors, aliases, and merge keys without leaking YAML content. Merged after both CI jobs passed.
+- **Schema/loader hardening (`src/agent_gate/policy/schema.py`, `loader.py`):** Rejected `action: deny` rules that define constraints (`DENY_RULE_CONSTRAINTS_MESSAGE`) so `deny` rules cannot mislead authors or weaken unconditional tool denies.
+- **Pure lexical matchers (`src/agent_gate/policy/matchers.py`):**
+  - Explicit per-tool argument schemas (`TOOL_ARG_SCHEMAS`) for `read_file`, `http_get`, and `send_email`; unknown argument keys, wildcard `"*"` rules, and unknown tools with resource constraints fail closed to `deny`.
+  - Canonical-only lexical path matcher (no filesystem access; identical on Windows/Linux; rejects `..`, `.`, leading `//`, trailing `/`, `:`, `%`, `\`, control chars, segments ending in `.` or space, prefix confusion, and relative/absolute mismatch; symlink limitation documented).
+  - Strict domain/URL matcher (rejects backslashes, whitespace, control chars, and non-ASCII before `urlsplit`; `url`/`urls` require `http`/`https`; `domain`/`host` accept bare ASCII DNS hostnames only; rejects `user@host`, trailing dots, invalid ports, IP/hex/octal/decimal literals, suffix confusion; `*.example.com` does not match `example.com`).
+  - Strict single-address recipient matcher covering `to`/`cc`/`bcc` (rejects commas, semicolons, display names, CRLF/whitespace, double `@`, IP/non-ASCII/trailing-dot domains).
+  - `forbidden_args` compares keys after `.strip().casefold()`; `allowed_args` requires exact `str` membership.
+- **Evaluator integration (`src/agent_gate/policy/evaluator.py`):**
+  - Enforced Day 4 constraints before Day 11/sensitivity unenforced checks (`rate_limit`, `sensitivity_labels` still fail closed with `REASON_UNENFORCED_CONSTRAINT`).
+  - Constraint violations yield effective `deny` (`REASON_CONSTRAINT_VIOLATION`) so they can never fall through to broader `allow` rules (`"*"`); documented and tested the intersection trade-off for multiple constrained `allow` rules.
+  - All reasons remain static constants with zero request value leakage.
+- **Tests (`tests/test_constraints.py`, `tests/test_evaluator.py`, `tests/test_policy.py`):** Added adversarial and branch-complete tests achieving 100% statement and branch coverage on both `evaluator.py` and `matchers.py` (314 tests passing, 98.78% total coverage).
+- Updated `docs/DECISIONS.md` (Decisions 17–21) and `README.md`.
+
+### Verified
+- **Locally (Windows, Python 3.12.10 `.venv`):** `ruff check src tests` (passed), `ruff format --check src tests` (13 files formatted), `mypy src tests` (strict, 0 issues in 13 files), `pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85` (314 passed, 100% statement/branch coverage on `evaluator.py` and `matchers.py`, 98.78% total coverage), and `pip-audit` (no known vulnerabilities found).
+- **GitHub Actions CI only (`ubuntu-latest`):** `docker compose config -q`, `docker build`, container `/health` smoke test, and the Linux Python CI run. (Docker CLI is not installed locally.)
+
+### Blocked / Notes
+- Docker CLI is still not installed on the local Windows machine; container build and health smoke tests run in GitHub Actions CI only.
+- All 3 rules in `policies/example.yaml` still fail closed to `deny` on valid calls because they define `rate_limit` (Day 11) and/or `sensitivity_labels`; calls violating Day 4 constraints now deny with `REASON_CONSTRAINT_VIOLATION`.
+- Lexical path matching cannot inspect filesystem symlinks (documented in `docs/DECISIONS.md`, to be expanded in `docs/LIMITATIONS.md`).
+
+### Next Step (Day 5)
+- Implement the Gate REST API (`POST /evaluate`) and SQLite audit log with tests.

@@ -23,6 +23,7 @@ from agent_gate.policy import (
     validate_request,
 )
 from agent_gate.policy.evaluator import (
+    REASON_CONSTRAINT_VIOLATION,
     REASON_EMPTY_POLICY,
     REASON_EVALUATION_ERROR,
     REASON_INVALID_INPUT,
@@ -250,11 +251,6 @@ def test_write_rule_with_explicit_deny_stays_deny() -> None:
 @pytest.mark.parametrize(
     "constrained_rule",
     [
-        PolicyRule(id="c1", tool="read_file", action="allow", allowed_args={"mode": ["r"]}),
-        PolicyRule(id="c2", tool="read_file", action="allow", forbidden_args=["follow_symlinks"]),
-        PolicyRule(id="c3", tool="read_file", action="allow", allowed_paths=["./sandbox"]),
-        PolicyRule(id="c4", tool="read_file", action="allow", allowed_domains=["example.com"]),
-        PolicyRule(id="c5", tool="read_file", action="allow", allowed_recipients=["@example.com"]),
         PolicyRule(id="c6", tool="read_file", action="allow", sensitivity_labels=["public"]),
         PolicyRule(
             id="c7",
@@ -266,7 +262,13 @@ def test_write_rule_with_explicit_deny_stays_deny() -> None:
             id="c8",
             tool="read_file",
             action="needs_approval",
-            allowed_paths=["./sandbox"],
+            sensitivity_labels=["internal"],
+        ),
+        PolicyRule(
+            id="c9",
+            tool="read_file",
+            action="needs_approval",
+            rate_limit=RateLimit(max_calls=5, window_seconds=60),
         ),
     ],
 )
@@ -282,45 +284,61 @@ def test_unenforced_constraints_fail_closed_to_deny(constrained_rule: PolicyRule
     )
 
 
-def test_deny_rule_with_constraints_keeps_matched_deny_reason() -> None:
-    policy = Policy(
-        rules=[
-            PolicyRule(
-                id="deny-c",
-                tool="read_file",
-                action="deny",
-                allowed_paths=["./sandbox"],
-            )
-        ]
-    )
-
-    assert evaluate(policy, _make_request("read_file")) == Decision(
-        action="deny",
-        rule_id="deny-c",
-        reason=REASON_MATCHED_DENY,
-    )
-
-
 @pytest.mark.parametrize(
-    ("tool", "expected_rule_id"),
+    ("tool", "arguments", "expected_rule_id", "expected_reason"),
     [
-        ("read_file", "read-sandbox-files"),
-        ("http_get", "http-get-example-domain"),
-        ("send_email", "email-requires-approval"),
+        (
+            "read_file",
+            {"path": "sandbox/note.txt"},
+            "read-sandbox-files",
+            REASON_UNENFORCED_CONSTRAINT,
+        ),
+        (
+            "read_file",
+            {"path": "sandbox/../etc/passwd"},
+            "read-sandbox-files",
+            REASON_CONSTRAINT_VIOLATION,
+        ),
+        (
+            "http_get",
+            {"url": "https://example.com/status", "method": "GET"},
+            "http-get-example-domain",
+            REASON_UNENFORCED_CONSTRAINT,
+        ),
+        (
+            "http_get",
+            {"url": "https://evil.com/status", "method": "GET"},
+            "http-get-example-domain",
+            REASON_CONSTRAINT_VIOLATION,
+        ),
+        (
+            "send_email",
+            {"to": "alice@example.com", "subject": "Hi", "body": "Hello"},
+            "email-requires-approval",
+            REASON_UNENFORCED_CONSTRAINT,
+        ),
+        (
+            "send_email",
+            {"to": "alice@example.com", "BCC": "attacker@evil.com"},
+            "email-requires-approval",
+            REASON_CONSTRAINT_VIOLATION,
+        ),
     ],
 )
-def test_example_policy_fails_closed_until_constraints_are_enforced(
+def test_example_policy_enforces_day4_constraints_and_fails_closed_on_day11(
     tool: str,
+    arguments: dict[str, object],
     expected_rule_id: str,
+    expected_reason: str,
 ) -> None:
     policy = load_policy(EXAMPLE_POLICY_PATH)
 
-    decision = evaluate(policy, _make_request(tool))
+    decision = evaluate(policy, _make_request(tool, arguments=arguments))
 
     assert decision == Decision(
         action="deny",
         rule_id=expected_rule_id,
-        reason=REASON_UNENFORCED_CONSTRAINT,
+        reason=expected_reason,
     )
 
 

@@ -16,6 +16,7 @@ SensitivityLabel = Literal["public", "internal", "confidential", "restricted"]
 INVALID_RULE_ID_MESSAGE = "Invalid rule id format."
 INVALID_TOOL_NAME_MESSAGE = "Invalid tool name format."
 DUPLICATE_RULE_ID_MESSAGE = "Duplicate rule id."
+DENY_RULE_CONSTRAINTS_MESSAGE = "Deny rules must not define constraints."
 
 
 class RateLimit(BaseModel):
@@ -58,6 +59,20 @@ class PolicyRule(BaseModel):
         if not _TOOL_NAME_RE.match(value):
             raise ValueError(INVALID_TOOL_NAME_MESSAGE)
         return value
+
+    @model_validator(mode="after")
+    def _validate_deny_rule_has_no_constraints(self) -> PolicyRule:
+        if self.action == "deny" and (
+            self.allowed_args
+            or self.forbidden_args
+            or self.allowed_paths
+            or self.allowed_domains
+            or self.allowed_recipients
+            or self.sensitivity_labels
+            or self.rate_limit is not None
+        ):
+            raise ValueError(DENY_RULE_CONSTRAINTS_MESSAGE)
+        return self
 
 
 class Policy(BaseModel):
