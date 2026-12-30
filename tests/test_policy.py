@@ -401,3 +401,25 @@ def test_yaml_merge_key_without_alias_is_rejected() -> None:
         load_policy_text(raw_yaml)
 
     assert exc_info.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "constraint_yaml",
+    [
+        f"    allowed_args:\n      mode: [{SENTINEL_VALUE}]\n",
+        f"    forbidden_args: [{SENTINEL_VALUE}]\n",
+        f"    allowed_paths: [/{SENTINEL_VALUE}]\n",
+        "    allowed_domains: [example.com]\n",
+        "    allowed_recipients: ['@example.com']\n",
+        "    sensitivity_labels: [public]\n",
+        "    rate_limit:\n      max_calls: 5\n      window_seconds: 60\n",
+    ],
+)
+def test_deny_rule_with_constraints_is_rejected_without_leaking(constraint_yaml: str) -> None:
+    raw_yaml = "rules:\n  - id: deny-c\n    tool: read_file\n    action: deny\n" + constraint_yaml
+
+    with pytest.raises(PolicyLoadError, match=r"Deny rules must not define constraints\.") as exc:
+        load_policy_text(raw_yaml)
+
+    assert SENTINEL_VALUE not in str(exc.value)
+    assert exc.value.__cause__ is None
