@@ -103,3 +103,36 @@
 
 ### Next Step (Day 5)
 - Implement the Gate REST API (`POST /evaluate`) and SQLite audit log with tests.
+
+## Day 5 — 2026-12-31
+
+### Shipped
+- **Config (`src/agent_gate/config.py`, `.env.example`, `.gitignore`):** Added `policy_path` (defaults strictly to `policies/example.yaml`, never `demo.yaml`), `audit_db_path` (`data/audit.db`), `max_body_bytes` (`65536`), and `db_busy_timeout_ms` (`5000`) with validation; ignored `data/`.
+- **Append-only SQLite audit log (`src/agent_gate/audit.py`):**
+  - Schema `user_version = 1` with `WAL` mode, `synchronous = FULL`, `foreign_keys = ON`, `busy_timeout`, and `recursive_triggers = ON` set on every connection so `INSERT OR REPLACE` cannot bypass `BEFORE DELETE` triggers.
+  - Plain parameterized `INSERT`, `BEFORE UPDATE` / `BEFORE DELETE` abort triggers, and strict startup validation that refuses existing DBs with mismatched version, columns, `CHECK` constraint, or dropped/tampered triggers (never silently recreates them).
+  - Thread-safe `BEGIN IMMEDIATE` / `COMMIT` offloaded via `anyio.to_thread.run_sync`; never stores raw `arguments` or `context`.
+- **Strict request parser & Host guard (`src/agent_gate/request_parser.py`):**
+  - Validates single `Host` header against `localhost` / `127.0.0.1` (DNS rebinding protection); no CORS registered.
+  - Enforces `application/json` (optional `charset=utf-8` only), streams body with byte cap ignoring `Content-Length`, iteratively caps JSON nesting depth at `16`, rejects duplicate JSON keys, `NaN`/`Infinity`/`-Infinity`, and non-object roots, and maps identifiers to validated values or `<unknown>` / `<invalid>` sentinels.
+- **FastAPI Gate API (`src/agent_gate/app.py`):**
+  - Startup `lifespan` reads raw policy bytes once, hashes them with SHA-256, validates strictly, logs a `WARNING` when `demo.yaml` is explicitly loaded, and initializes the audit store (missing/invalid policy or bad DB refuses startup).
+  - `POST /evaluate` returns `{decision_id, action, rule_id, reason}` with static reasons, commits every decision (including rejected requests) before responding, returns `503` `deny` on audit failure, overrides FastAPI validation/HTTP/exception handlers so input/tracebacks are never echoed, and logs static metadata only.
+- **Demo & ops (`policies/demo.yaml`, `scripts/demo.py`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`):**
+  - Added clearly labeled demo-only policy (no `rate_limit` or `sensitivity_labels`) and runnable demo script exercising allow, needs_approval, deny, and attack requests.
+  - Updated Docker image to copy `policies/` and prepare `/app/data` for non-root `appuser`; bound `docker-compose.yml` port strictly to `127.0.0.1:8000:8000` with named volume `agent_gate_data:/app/data`.
+  - Extended CI `ruff`/`mypy` to cover `scripts` and extended `docker-smoke` to call `POST /evaluate` and verify the committed SQLite audit row inside the container.
+- **Tests (`tests/test_audit.py`, `tests/test_api.py`, `tests/test_health.py`):** Added tests for default policy vs `demo.yaml` warning, startup failure modes, append-only `UPDATE`/`DELETE`/`INSERT OR REPLACE` blocking, schema/trigger mismatch refusal, Host validation & no CORS, all error paths (400/413/415/422/500/503), concurrency, restart persistence, and canary secret non-leakage across responses, logs, and raw DB files.
+- Updated `README.md` (quickstart, `curl` examples, request-flow Mermaid diagram, threat model, limitations, verification matrix) and `docs/DECISIONS.md` (Decisions 22–27).
+
+### Verified
+- **Locally (Windows, Python 3.12.10 `.venv`):** `ruff check src tests scripts` (passed), `ruff format --check src tests scripts` (18 files formatted), `mypy src tests scripts` (strict, 0 issues in 18 files), `pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85` (385 passed; 100% statement and branch coverage on `app.py`, `audit.py`, `config.py`, `request_parser.py`, `evaluator.py`, `matchers.py`, `schema.py`; 99.26% total coverage), `pip-audit` (no known vulnerabilities found), and `scripts/demo.py` (9 scenarios executed and 9 committed SQLite audit rows verified, with `demo-only policy` startup warning).
+- **GitHub Actions CI only (`ubuntu-latest`):** `docker compose config -q`, `docker build`, container `/health` + `/evaluate` + SQLite audit smoke test, and the Linux Python CI run. (Docker CLI is not installed locally.)
+
+### Blocked / Notes
+- Docker CLI is not installed on the local Windows machine; container build and smoke tests run in GitHub Actions CI only.
+- Stretch HMAC hash chain intentionally excluded from this PR (not yet in `SPEC.md`).
+- Open limitations documented in `README.md` and `docs/DECISIONS.md`: no caller auth yet (`agent_id` self-declared, localhost-only), local file access can drop triggers or delete the DB, and request flooding can fill disk causing fail-closed `503` denials.
+
+### Next Step (Day 6)
+- Build the mock demo agent with 3 tools (`read_file`, `send_email`, `http_get`) routed through `agent-gate`.

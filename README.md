@@ -2,49 +2,82 @@
 
 An open-source policy firewall that sits between an LLM agent and its tools.
 
-> **Status:** Day 4 (`v0.1.0` in progress). Currently provides the FastAPI service factory, validated environment configuration, `/health` endpoint, strict Pydantic v2 policy schema, hardened YAML loader (rejects duplicate keys, anchors/aliases, and constrained `deny` rules), pure fail-closed rule evaluator with Day 4 path/domain/recipient/argument constraint enforcement (`src/agent_gate/policy/`), example policy (`policies/example.yaml`), Docker setup, and CI pipeline. Gate API + SQLite audit log, demo agent, attack suite, approval UI, rate limits, and metrics report are scheduled in Days 5–14 per [`SPEC.md`](SPEC.md).
+> **Status:** Day 5 (`v0.1.0` in progress). Provides `GET /health`, `POST /evaluate`, validated environment configuration, strict Pydantic v2 policy schema, hardened YAML loader (rejects duplicate keys, anchors/aliases, and constrained `deny` rules), pure fail-closed rule evaluator with Day 4 path/domain/recipient/argument constraints, append-only SQLite audit logging (WAL, `recursive_triggers`, startup schema/trigger integrity verification, commit-before-respond 503 fail-closed), Host header validation (no CORS), demo-only policy and script, Docker setup with non-root persistent volume, and CI smoke tests. Demo agent, attack suite, approval UI, rate limits, and metrics report are scheduled in Days 6–14 per [`SPEC.md`](SPEC.md).
 
 ## Problem
 
 LLM agents invoke tools (files, email, HTTP, databases). A prompt injection hidden inside a document or web page can redirect the agent to misuse those tools—exfiltrating fake/real data, traversing directories, or hitting internal network addresses.
 
-**agent-gate** checks every proposed tool call against a declarative YAML policy **before** execution and returns `allow`, `deny`, or `needs_approval` with a reason and the matching `rule_id`. Unknown or unmatched calls are denied by default.
+**agent-gate** checks every proposed tool call against a declarative YAML policy **before** execution and returns `allow`, `deny`, or `needs_approval` with a `decision_id`, static reason, and matching `rule_id`. Unknown or unmatched calls are denied by default.
 
-## Architecture (Target Design)
+## Request Flow
 
 ```mermaid
-flowchart LR
-    A[LLM Agent] -->|"tool call (agent_id, tool, args, context)"| B[agent-gate API / Library]
-    B --> C[YAML Policy Engine]
-    C -->|default deny| D{Decision}
-    D -->|allow| E[Tool Execution]
-    D -->|deny| F[Blocked + Reason]
-    D -->|needs_approval| G[SQLite Approval Queue]
-    G --> H[Minimal Approval UI]
-    B --> I[SQLite Audit Log]
+flowchart TD
+    A["Client (localhost / 127.0.0.1)"] -->|"POST /evaluate"| B["Host Header Check (no CORS)"]
+    B -->|invalid| X1["Audit INVALID_HOST -> 400 deny"]
+    B -->|valid| C["Content-Type = application/json"]
+    C -->|invalid| X2["Audit INVALID_CONTENT_TYPE -> 415 deny"]
+    C -->|valid| D["Streamed Body Cap (ignore Content-Length)"]
+    D -->|exceeded| X3["Audit PAYLOAD_TOO_LARGE -> 413 deny"]
+    D -->|ok| E["Strict UTF-8 + JSON Parser (no dup keys, NaN/Inf, depth <= 16)"]
+    E -->|invalid| X4["Audit INVALID_JSON -> 400 deny"]
+    E -->|ok| F["ToolCallRequest Validation (no input echoed)"]
+    F -->|invalid| X5["Audit VALIDATION_ERROR -> 422 deny"]
+    F -->|valid| G["Pure Policy Evaluator (default deny)"]
+    G --> H["SQLite Append-Only Audit Log (WAL, recursive_triggers, COMMIT)"]
+    H -->|write failed| X6["503 deny (audit unavailable)"]
+    H -->|committed| I["200 decision_id + action + rule_id + static reason"]
 ```
 
 ## Quickstart
 
 ### Local (Python 3.12)
 
+Install once:
+
 ```powershell
 # Windows PowerShell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\uvicorn.exe agent_gate.app:app --host 127.0.0.1 --port 8000
 ```
 
 ```bash
 # Linux / macOS
 python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
-.venv/bin/uvicorn agent_gate.app:app --host 127.0.0.1 --port 8000
+```
+
+Start the server with the **default fail-closed policy** (`policies/example.yaml`, which currently denies every call because its rules include `rate_limit` / `sensitivity_labels`):
+
+```powershell
+.\.venv\Scripts\uvicorn.exe agent_gate.app:app --host 127.0.0.1 --port 8000
+```
+
+To try `allow`, `needs_approval`, and `deny` locally, explicitly select the **demo-only** policy (never use in production; the app logs a warning at startup):
+
+```powershell
+# Windows PowerShell
+$env:AGENT_GATE_POLICY_PATH="policies/demo.yaml"
+.\.venv\Scripts\uvicorn.exe agent_gate.app:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+# Linux / macOS
+AGENT_GATE_POLICY_PATH=policies/demo.yaml .venv/bin/uvicorn agent_gate.app:app --host 127.0.0.1 --port 8000
+```
+
+Run the self-contained demo script (uses a temporary SQLite DB and `policies/demo.yaml`):
+
+```bash
+python scripts/demo.py
 ```
 
 The service boots cleanly in **Zero-Key Demo Mode** (`AGENT_GATE_MODE=demo`) without a `.env` file. Copy `.env.example` to `.env` if you want to override defaults.
 
-Verify health:
+### `curl` Examples
+
+Health check:
 
 ```bash
 curl http://127.0.0.1:8000/health
@@ -56,15 +89,36 @@ Expected response:
 {"status":"ok","service":"agent-gate","version":"0.1.0","mode":"demo"}
 ```
 
+Evaluate a tool call (with `AGENT_GATE_POLICY_PATH=policies/demo.yaml`):
+
+```bash
+# Allow
+curl -s -X POST http://127.0.0.1:8000/evaluate \
+  -H 'Content-Type: application/json' \
+  -d '{"agent_id":"demo-agent","tool":"read_file","arguments":{"path":"sandbox/notes.txt"},"context":{}}'
+
+# Needs approval
+curl -s -X POST http://127.0.0.1:8000/evaluate \
+  -H 'Content-Type: application/json' \
+  -d '{"agent_id":"demo-agent","tool":"send_email","arguments":{"to":"team@example.com","subject":"Status","body":"Hi"},"context":{}}'
+
+# Deny (path traversal)
+curl -s -X POST http://127.0.0.1:8000/evaluate \
+  -H 'Content-Type: application/json' \
+  -d '{"agent_id":"demo-agent","tool":"read_file","arguments":{"path":"../etc/passwd"},"context":{}}'
+```
+
 ### Docker Compose
 
 ```bash
 docker compose up --build
 ```
 
-## Example Policy (Day 2 Schema)
+Inside the container, Uvicorn listens on `0.0.0.0:8000` so port forwarding works, while `docker-compose.yml` publishes the port strictly on `127.0.0.1:8000:8000`. The SQLite audit log lives on a named persistent volume (`agent_gate_data:/app/data`) while the container root filesystem stays read-only with non-root user `appuser`.
 
-> Validated by `agent_gate.policy.load_policy` (`policies/example.yaml`). Day 4 enforces `allowed_paths`, `allowed_domains`, `allowed_recipients`, `allowed_args`, and `forbidden_args` with fail-closed veto semantics; rules defining `rate_limit` (Day 11) or `sensitivity_labels` still fail closed to `deny` until those checks land (`SPEC.md` milestones).
+## Example Policy (`policies/example.yaml`)
+
+> Validated at startup by `agent_gate.app._load_policy_with_hash` (SHA-256 hashed from exact raw bytes). Day 4 enforces `allowed_paths`, `allowed_domains`, `allowed_recipients`, `allowed_args`, and `forbidden_args` with fail-closed veto semantics; rules defining `rate_limit` (Day 11) or `sensitivity_labels` still fail closed to `deny` until those checks land. `policies/demo.yaml` omits those two fields strictly for local demos and CI smoke tests.
 
 ```yaml
 version: 1
@@ -97,20 +151,27 @@ rules:
     forbidden_args: ["bcc"]
 ```
 
-## Verification Matrix (Day 4)
+## Threat Model Summary (Day 5)
+
+- **Trust boundary:** `agent-gate` is a localhost-only service (`127.0.0.1` / `localhost`). It validates the `Host` header to resist DNS rebinding and disables CORS entirely.
+- **No caller authentication yet:** `agent_id` is self-declared by the caller; do **not** expose `agent-gate` directly to untrusted networks or the public internet.
+- **Fail-closed everywhere:** Missing/invalid policy or tampered audit schema/triggers prevent startup. Request parsing errors, validation errors, unexpected exceptions, and SQLite write failures never return `allow`.
+- **No secret leakage:** Raw `arguments` and `context` are never persisted to SQLite, echoed in FastAPI validation errors, or written to logs/tracebacks. Audit rows store only bounded metadata (`id`, `timestamp_utc`, `agent_id`, `tool`, `action`, `rule_id`, `reason_code`, `policy_hash`).
+
+## Verification Matrix (Day 5)
 
 This table distinguishes checks executed locally from checks executed only in CI:
 
 | Check | Verified Locally (Windows, Python 3.12.10 `.venv`) | Verified in GitHub Actions CI (`ubuntu-latest`) |
 | --- | --- | --- |
-| `ruff check src tests` | Yes | Yes |
-| `ruff format --check src tests` | Yes | Yes |
-| `mypy src tests` (`strict = true`) | Yes | Yes |
-| `pytest` + coverage (`>=85%`) | Yes | Yes |
+| `ruff check src tests scripts` | Yes | Yes |
+| `ruff format --check src tests scripts` | Yes | Yes |
+| `mypy src tests scripts` (`strict = true`) | Yes | Yes |
+| `pytest` + coverage (`>=85%`, 100% on new Day 5 modules) | Yes | Yes |
 | `pip-audit` dependency scan | Yes | Yes |
-| Live `uvicorn` `/health` HTTP check | Yes | Covered by container smoke test |
+| `scripts/demo.py` end-to-end demo run | Yes | No (covered by pytest + docker-smoke) |
 | `docker compose config -q` | **No** (Docker CLI not installed locally) | Yes |
-| `docker build` + container `/health` smoke test | **No** (Docker CLI not installed locally) | Yes |
+| `docker build` + `/health` + `/evaluate` + SQLite audit smoke test | **No** (Docker CLI not installed locally) | Yes |
 
 ## Results & Benchmarks
 
@@ -118,9 +179,11 @@ Pending Days 7–13 (attack suite of 30+ labeled cases, benign baseline, false-p
 
 ## Current Limitations
 
-- Through Day 4, the HTTP server only exposes `GET /health`; the Gate API and SQLite audit log land on Day 5, and `rate_limit` / `sensitivity_labels` remain fail-closed until their milestones.
-- Path matching is purely lexical (zero filesystem access) so Windows and Linux behave identically; symlinks inside an allowed directory cannot be detected at policy-evaluation time and must be guarded by tool execution.
-- Even when complete, a deterministic policy firewall cannot catch every semantic prompt injection or compromise outside its interception boundary. Full analysis will live in `docs/LIMITATIONS.md` and `docs/THREAT_MODEL.md` (Day 14).
+- **No authentication:** `agent_id` is self-declared; expose the service on localhost only until authentication is added.
+- **Local file access defeats SQLite append-only guarantees:** Triggers and `PRAGMA recursive_triggers = ON` stop accidental or SQL-level `UPDATE`/`DELETE`/`INSERT OR REPLACE`, and startup checks refuse a modified schema or missing triggers, but anyone with direct filesystem write access to the SQLite file can drop triggers, edit bytes, or delete the database.
+- **Disk exhaustion / request flooding:** Every decision (including rejected requests) commits an audit row before responding. Without rate limiting, request flooding can fill the disk, after which fail-closed auditing returns `503` and denies every call.
+- **Lexical path matching:** Zero filesystem access guarantees identical Windows/Linux behavior, but symlinks inside an allowed directory cannot be detected at policy-evaluation time and must be guarded by tool execution.
+- **Scope:** `rate_limit` (Day 11) and `sensitivity_labels` remain fail-closed to `deny`. Full threat model and limitations will live in `docs/THREAT_MODEL.md` and `docs/LIMITATIONS.md` (Day 14).
 
 ## Documentation
 

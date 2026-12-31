@@ -97,3 +97,31 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 ### 21. Reject `deny` rules with constraints in the schema/loader
 - **Decision:** `PolicyRule` rejects any rule with `action: "deny"` that also sets `allowed_args`, `forbidden_args`, `allowed_paths`, `allowed_domains`, `allowed_recipients`, `sensitivity_labels`, or `rate_limit`.
 - **Why:** Because a `deny` rule must never become easier to bypass when constraints are added, constraints on a `deny` rule would either be silently ignored (misleading policy authors) or weaken the deny. Rejecting them at load time eliminates the ambiguity.
+
+## 2026-12-31 — Day 5
+
+### 22. Additive `decision_id` field on `POST /evaluate` responses
+- **Decision:** Return `{decision_id, action, rule_id, reason}` where `decision_id` is a UUIDv4 matching the committed SQLite `audit_log.id`.
+- **Why:** `SPEC.md` specifies `(action, reason, rule_id)`. Adding `decision_id` is backward-compatible and ties every HTTP decision directly to its persisted audit row (and prepares Day 10's approval queue).
+
+### 23. Default to `policies/example.yaml`; `demo.yaml` is opt-in with startup warning
+- **Decision:** Default `AGENT_GATE_POLICY_PATH` to `policies/example.yaml` (which currently denies every call). `policies/demo.yaml` is loaded only when `AGENT_GATE_POLICY_PATH` is explicitly set (e.g., `scripts/demo.py` or CI `docker-smoke`), and loading `demo.yaml` logs a `WARNING`.
+- **Why:** Preserves Zero-Key Demo Mode startup while ensuring the service never silently defaults to a permissive demo policy.
+
+### 24. Append-only SQLite with `recursive_triggers`, plain `INSERT`, and strict startup schema verification
+- **Decision:** Enable `PRAGMA busy_timeout`, `PRAGMA foreign_keys = ON`, `PRAGMA recursive_triggers = ON`, and `PRAGMA synchronous = FULL` on every connection, use `WAL` mode, enforce `BEFORE UPDATE` and `BEFORE DELETE` abort triggers, and insert rows strictly via plain parameterized `INSERT`. On startup, an existing DB is never silently repaired or recreated: `user_version`, columns, `CHECK` constraint, and normalized trigger SQL must all match or startup aborts with `AuditInitError`.
+- **Why:** Without `recursive_triggers = ON`, SQLite's `INSERT OR REPLACE` bypasses `DELETE` triggers. Strict startup validation catches dropped triggers or schema drift immediately rather than masking tampering.
+- **Known limits:** Direct filesystem write access can still drop triggers, alter bytes, or delete the database file.
+
+### 25. Commit-before-respond with fail-closed `503` and zero secret storage
+- **Decision:** Every decision—including rejected requests—writes its audit row off the event loop (`anyio.to_thread.run_sync`) inside a locked `BEGIN IMMEDIATE` / `COMMIT` transaction before sending the HTTP response. Failed writes return `503` with `action: "deny"`. Raw `arguments` and `context` are never accepted by `AuditEntry`, never logged, and never echoed by validation handlers.
+- **Why:** Guarantees no unlogged decision leaves the firewall and keeps canary secrets out of responses, logs, and SQLite files.
+- **Known limits:** Unbounded request flooding can fill disk, after which fail-closed auditing denies every call (`503`).
+
+### 26. Strict request parsing, Host header DNS rebinding guard, and no CORS
+- **Decision:** Require `application/json` (optional `charset=utf-8` only), stream-cap bodies without trusting `Content-Length`, reject duplicate JSON keys, `NaN`/`Infinity`/`-Infinity`, nesting depth > 16, and non-object roots, override FastAPI's default validation error echo, validate a single `Host` header strictly against `localhost` or `127.0.0.1`, and register no CORS middleware.
+- **Why:** Eliminates request smuggling, parser-differential bypasses, DoS via deep nesting or lying `Content-Length`, cross-origin/DNS-rebinding calls from browsers, and validation-error secret echoing.
+
+### 27. Localhost-only Docker port publishing with persistent volume
+- **Decision:** Keep Uvicorn bound to `0.0.0.0:8000` inside the container while publishing `127.0.0.1:8000:8000` in `docker-compose.yml` and CI `docker-smoke`, and mount a named volume `agent_gate_data:/app/data` under non-root `appuser` with `read_only: true`.
+- **Why:** Container port forwarding requires `0.0.0.0` inside the namespace, while `127.0.0.1:8000:8000` keeps the unauthenticated service off external network interfaces and persists SQLite data across container restarts.
