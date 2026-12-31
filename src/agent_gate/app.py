@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -19,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from agent_gate import __version__
 from agent_gate.audit import AuditWriteError
 from agent_gate.config import Mode, Settings, load_settings
-from agent_gate.gate import GateDecision, GateService, load_policy_with_hash
+from agent_gate.gate import GateDecision, GateService, new_decision_id
 from agent_gate.policy import DecisionAction, validate_request
 from agent_gate.policy import RequestValidationError as PolicyRequestValidationError
 from agent_gate.request_parser import (
@@ -41,8 +40,6 @@ from agent_gate.request_parser import (
 )
 
 logger = logging.getLogger("agent_gate")
-
-_load_policy_with_hash = load_policy_with_hash
 
 REASON_INVALID_HOST = "Denied: invalid Host header."
 REASON_INVALID_CONTENT_TYPE = "Denied: Content-Type must be application/json."
@@ -71,10 +68,6 @@ class EvaluateResponse(BaseModel):
     reason: str
 
 
-def _new_decision_id() -> str:
-    return str(uuid.uuid4())
-
-
 def _deny_json(
     *,
     status_code: int,
@@ -99,7 +92,7 @@ async def _run_gate_call(
     try:
         decision = await anyio.to_thread.run_sync(fn)
     except AuditWriteError:
-        decision_id = _new_decision_id()
+        decision_id = new_decision_id()
         logger.error(
             "audit_write_failed decision_id=%s status_code=503 reason_code=%s",
             decision_id,
@@ -217,7 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
         return _deny_json(
             status_code=422,
-            decision_id=_new_decision_id(),
+            decision_id=new_decision_id(),
             reason=REASON_VALIDATION_FAILED,
         )
 
@@ -228,7 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         return _deny_json(
             status_code=exc.status_code,
-            decision_id=_new_decision_id(),
+            decision_id=new_decision_id(),
             reason="Denied: request could not be processed.",
         )
 
@@ -251,7 +244,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
         return _deny_json(
             status_code=500,
-            decision_id=_new_decision_id(),
+            decision_id=new_decision_id(),
             reason=REASON_INTERNAL_ERROR,
         )
 
@@ -274,7 +267,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if gate is None:
             return _deny_json(
                 status_code=503,
-                decision_id=_new_decision_id(),
+                decision_id=new_decision_id(),
                 reason=REASON_AUDIT_UNAVAILABLE,
             )
 
