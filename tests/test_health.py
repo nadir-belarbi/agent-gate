@@ -87,6 +87,10 @@ def test_load_settings_reads_day5_env_vars(monkeypatch: pytest.MonkeyPatch) -> N
         "local host",
         "localhost/path",
         "user@localhost",
+        "[::1%25lo]",
+        "[not-ipv6]",
+        "[::1",
+        "127.0.0.1]",
     ],
 )
 def test_load_settings_rejects_invalid_allowed_hosts(
@@ -97,6 +101,23 @@ def test_load_settings_rejects_invalid_allowed_hosts(
 
     with pytest.raises(ValueError, match="AGENT_GATE_ALLOWED_HOSTS"):
         load_settings()
+
+
+@pytest.mark.parametrize(
+    "bad_hosts",
+    [
+        (),
+        ("testserver",),
+        ("*",),
+        ("[::1%25lo]",),
+        ("[not-ipv6]",),
+        ("[::1",),
+        ("127.0.0.1]",),
+    ],
+)
+def test_settings_rejects_invalid_allowed_hosts_directly(bad_hosts: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError, match="allowed_hosts"):
+        Settings(allowed_hosts=bad_hosts)
 
 
 @pytest.mark.parametrize(
