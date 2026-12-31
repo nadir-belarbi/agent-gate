@@ -10,8 +10,9 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
+COPY policies/ ./policies/
 
-RUN pip install --no-cache-dir . && chown -R appuser:appuser /app
+RUN pip install --no-cache-dir . && mkdir -p /app/data && chown -R appuser:appuser /app
 
 USER appuser
 
