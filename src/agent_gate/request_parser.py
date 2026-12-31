@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Sequence
 
 from fastapi import Request
 
-from agent_gate.config import DEFAULT_ALLOWED_HOSTS
+from agent_gate.config import DEFAULT_ALLOWED_HOSTS, DISALLOWED_HOST_VALUES
 from agent_gate.policy.evaluator import (
     _AGENT_ID_RE,
     _CONCRETE_TOOL_RE,
@@ -28,8 +29,6 @@ MAX_AUDIT_FIELD_LENGTH = 128
 
 SENTINEL_UNKNOWN = "<unknown>"
 SENTINEL_INVALID = "<invalid>"
-
-ALLOWED_HOSTS: frozenset[str] = frozenset(DEFAULT_ALLOWED_HOSTS)
 
 REASON_CODE_INVALID_HOST = "INVALID_HOST"
 REASON_CODE_INVALID_CONTENT_TYPE = "INVALID_CONTENT_TYPE"
@@ -96,6 +95,13 @@ def is_valid_host_header(
         close_idx = raw_host.find("]")
         if close_idx < 2:
             return False
+        inner = raw_host[1:close_idx]
+        if "%" in inner:
+            return False
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            return False
         host_part = raw_host[: close_idx + 1].lower()
         rest = raw_host[close_idx + 1 :]
         if rest:
@@ -116,6 +122,9 @@ def is_valid_host_header(
         else:
             host_part = raw_host
         host_part = host_part.lower()
+
+    if host_part in DISALLOWED_HOST_VALUES:
+        return False
 
     return host_part in {host.lower() for host in allowed_hosts}
 
