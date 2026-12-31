@@ -136,3 +136,9 @@
 
 ### Next Step (Day 6)
 - Build the mock demo agent with 3 tools (`read_file`, `send_email`, `http_get`) routed through `agent-gate`.
+
+### Day 5 Cleanup (`fix/day-5-cleanup`)
+- Extracted transport-agnostic `GateService` and `GateDecision` into `src/agent_gate/gate.py` (exported from `agent_gate`) and refactored `POST /evaluate` to delegate to `GateService` via `anyio.to_thread.run_sync`.
+- Made the `Host` allow-list configurable via `Settings.allowed_hosts` / `AGENT_GATE_ALLOWED_HOSTS`, defaulting to `("localhost", "127.0.0.1", "[::1]")`, with strict bracketed IPv6 host/port parsing and explicit rejection of `"*"` and `"testserver"`.
+- Clarified `policies/example.yaml` (default, fails closed until Day 11) vs. opt-in `policies/demo.yaml` in `README.md` Quickstart and added the `GateService` Python usage snippet.
+- Synced `SPEC.md` §3.2 and `docs/DECISIONS.md` (Decisions 28–29) with `decision_id`, `GateService`, localhost-only trust boundary, and `example.yaml` vs. `demo.yaml`.

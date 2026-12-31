@@ -27,9 +27,12 @@ This repository is a portfolio piece for a 1st-year DAW student in Madrid target
 ## 3. Features (1–7)
 
 1. **Policy engine:** YAML policies with rules per tool, including allowed and forbidden arguments, path and domain allow-lists, data-sensitivity labels, rate limits, and "write actions require approval".
-2. **Gate service:** REST API and Python library.
+2. **Gate service:** REST API (`POST /evaluate`) and transport-agnostic Python library (`agent_gate.GateService`).
    - Input: `(agent_id, tool, arguments, context)`
-   - Output: `allow` / `deny` / `needs_approval`, plus `reason` and `rule_id`.
+   - Output: `decision_id` (UUIDv4 matching the committed SQLite audit row), `action` (`allow` / `deny` / `needs_approval`), `rule_id`, and static `reason` (plus `reason_code` on `GateDecision` and audit rows).
+   - Both HTTP and Python library callers share `GateService`, committing the audit row before returning and failing closed (`503` `deny` over HTTP, `AuditWriteError` in Python) if the write fails.
+   - **Trust boundary (Day 5):** `agent_id` is self-declared; no caller authentication yet. Expose on localhost only (`Host` header allow-list defaults to `localhost`, `127.0.0.1`, `[::1]`, configurable via `AGENT_GATE_ALLOWED_HOSTS` with `*` and `testserver` rejected; no CORS; Docker publishes `127.0.0.1:8000:8000`).
+   - **Default vs. demo policy:** Defaults to fail-closed `policies/example.yaml` (denies all calls until Day 11 enforces `rate_limit` / `sensitivity_labels`). `policies/demo.yaml` is opt-in via explicit `AGENT_GATE_POLICY_PATH` and logs a startup `WARNING`.
 3. **Demo agent:** Small agent with 3 tools (`read_file`, `send_email`, `http_get`) supporting a real LLM API when an API key is provided, and a scripted mock agent otherwise (Zero-Key Demo Mode). Both must work.
 4. **Attack suite:** At least 30 labeled test cases of indirect prompt injection and tool abuse (data exfiltration via email, path traversal, SSRF to internal addresses, privilege escalation, chained calls). Each case declares its expected outcome. Include benign cases to measure false positives.
 5. **Approval flow:** Minimal web page to approve or reject pending calls, backed by a full audit log in SQLite.
