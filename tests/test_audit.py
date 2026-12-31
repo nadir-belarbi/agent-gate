@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import concurrent.futures
 import sqlite3
 from pathlib import Path
@@ -382,14 +381,3 @@ def test_concurrent_writes_persist_all_entries(tmp_path: Path) -> None:
     rows = audit.fetch_recent(limit=100)
     assert len(rows) == 40
     assert {r.id for r in rows} == {f"concurrent-{i}" for i in range(40)}
-
-
-def test_record_async_commits_entry(tmp_path: Path) -> None:
-    db_path = tmp_path / "audit.db"
-    audit = AuditLogger(db_path)
-    audit.initialize()
-    entry = _make_entry("async-1")
-
-    asyncio.run(audit.record_async(entry))
-
-    assert audit.fetch_recent(limit=5) == [entry]

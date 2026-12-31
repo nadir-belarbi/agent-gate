@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-import anyio
-
 from agent_gate.policy.schema import DecisionAction
 
 SCHEMA_VERSION = 1
@@ -237,10 +235,6 @@ class AuditLogger:
             finally:
                 if conn is not None:
                     conn.close()
-
-    async def record_async(self, entry: AuditEntry) -> None:
-        """Commit an audit entry off the asyncio event loop."""
-        await anyio.to_thread.run_sync(self.record, entry)
 
     def fetch_recent(self, limit: int = 50) -> list[AuditEntry]:
         """Return the most recent audit entries ordered newest-first."""
