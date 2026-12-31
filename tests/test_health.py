@@ -45,6 +45,7 @@ def test_load_settings_defaults_to_demo_mode(monkeypatch: pytest.MonkeyPatch) ->
         "AGENT_GATE_AUDIT_DB_PATH",
         "AGENT_GATE_MAX_BODY_BYTES",
         "AGENT_GATE_DB_BUSY_TIMEOUT_MS",
+        "AGENT_GATE_ALLOWED_HOSTS",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -55,6 +56,7 @@ def test_load_settings_defaults_to_demo_mode(monkeypatch: pytest.MonkeyPatch) ->
     assert settings.audit_db_path.as_posix() == "data/audit.db"
     assert settings.max_body_bytes == 65536
     assert settings.db_busy_timeout_ms == 5000
+    assert settings.allowed_hosts == ("localhost", "127.0.0.1", "[::1]")
 
 
 def test_load_settings_reads_day5_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,6 +64,7 @@ def test_load_settings_reads_day5_env_vars(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("AGENT_GATE_AUDIT_DB_PATH", "  custom/audit.db  ")
     monkeypatch.setenv("AGENT_GATE_MAX_BODY_BYTES", "4096")
     monkeypatch.setenv("AGENT_GATE_DB_BUSY_TIMEOUT_MS", "2500")
+    monkeypatch.setenv("AGENT_GATE_ALLOWED_HOSTS", " LocalHost, 127.0.0.1, localhost, [::1] ")
 
     settings = load_settings()
 
@@ -69,6 +72,31 @@ def test_load_settings_reads_day5_env_vars(monkeypatch: pytest.MonkeyPatch) -> N
     assert settings.audit_db_path.as_posix() == "custom/audit.db"
     assert settings.max_body_bytes == 4096
     assert settings.db_busy_timeout_ms == 2500
+    assert settings.allowed_hosts == ("localhost", "127.0.0.1", "[::1]")
+
+
+@pytest.mark.parametrize(
+    "bad_hosts",
+    [
+        "",
+        "   ",
+        "*",
+        "testserver",
+        "localhost,testserver",
+        "localhost,,127.0.0.1",
+        "local host",
+        "localhost/path",
+        "user@localhost",
+    ],
+)
+def test_load_settings_rejects_invalid_allowed_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_hosts: str,
+) -> None:
+    monkeypatch.setenv("AGENT_GATE_ALLOWED_HOSTS", bad_hosts)
+
+    with pytest.raises(ValueError, match="AGENT_GATE_ALLOWED_HOSTS"):
+        load_settings()
 
 
 @pytest.mark.parametrize(
