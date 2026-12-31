@@ -142,3 +142,6 @@
 - Made the `Host` allow-list configurable via `Settings.allowed_hosts` / `AGENT_GATE_ALLOWED_HOSTS`, defaulting to `("localhost", "127.0.0.1", "[::1]")`, with strict bracketed IPv6 host/port parsing and explicit rejection of `"*"` and `"testserver"`.
 - Clarified `policies/example.yaml` (default, fails closed until Day 11) vs. opt-in `policies/demo.yaml` in `README.md` Quickstart and added the `GateService` Python usage snippet.
 - Synced `SPEC.md` §3.2 and `docs/DECISIONS.md` (Decisions 28–29) with `decision_id`, `GateService`, localhost-only trust boundary, and `example.yaml` vs. `demo.yaml`.
+- Removed dead `AuditLogger.record_async` (and unused `anyio` import / coverage-only test) and unused `request_parser.ALLOWED_HOSTS`.
+- Hardened `Host` and `Settings.allowed_hosts` validation with `ipaddress.IPv6Address` checks, explicit zone-ID (`%`) rejection, `Settings.__post_init__` validation, and `DISALLOWED_HOST_VALUES` enforcement in `is_valid_host_header` (plus tests for case-insensitive DNS hosts, IPv6 edge cases, and `testserver`).
+- Deduplicated policy byte reading (`policy.loader.read_policy_bytes` reused by `gate.load_policy_with_hash`), decision-ID generation (`gate.new_decision_id` reused by `app.py`), and `GateService._commit_decision`; removed the redundant `app._load_policy_with_hash` alias and synced `README.md`.

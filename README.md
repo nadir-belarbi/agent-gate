@@ -141,7 +141,7 @@ Inside the container, Uvicorn listens on `0.0.0.0:8000` so port forwarding works
 
 ## Example Policy (`policies/example.yaml`)
 
-> Validated at startup by `agent_gate.app._load_policy_with_hash` (SHA-256 hashed from exact raw bytes). Day 4 enforces `allowed_paths`, `allowed_domains`, `allowed_recipients`, `allowed_args`, and `forbidden_args` with fail-closed veto semantics; rules defining `rate_limit` (Day 11) or `sensitivity_labels` still fail closed to `deny` until those checks land. `policies/demo.yaml` omits those two fields strictly for local demos and CI smoke tests.
+> Validated at startup by `agent_gate.gate.load_policy_with_hash` (SHA-256 hashed from exact raw bytes). Day 4 enforces `allowed_paths`, `allowed_domains`, `allowed_recipients`, `allowed_args`, and `forbidden_args` with fail-closed veto semantics; rules defining `rate_limit` (Day 11) or `sensitivity_labels` still fail closed to `deny` until those checks land. `policies/demo.yaml` omits those two fields strictly for local demos and CI smoke tests.
 
 ```yaml
 version: 1
