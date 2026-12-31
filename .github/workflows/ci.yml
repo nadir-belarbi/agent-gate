@@ -29,13 +29,13 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Lint with ruff
-        run: ruff check src tests
+        run: ruff check src tests scripts
 
       - name: Check formatting with ruff
-        run: ruff format --check src tests
+        run: ruff format --check src tests scripts
 
       - name: Type check with mypy
-        run: mypy src tests
+        run: mypy src tests scripts
 
       - name: Run tests with coverage gate
         run: pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85
@@ -56,18 +56,32 @@ jobs:
       - name: Build Docker image
         run: docker build -t agent-gate:ci .
 
-      - name: Run container health smoke test
+      - name: Run container health and evaluate smoke test
         run: |
-          docker run -d --name agent-gate-ci -p 127.0.0.1:8000:8000 agent-gate:ci
+          docker run -d --name agent-gate-ci \
+            -p 127.0.0.1:8000:8000 \
+            -e AGENT_GATE_POLICY_PATH=/app/policies/demo.yaml \
+            -e AGENT_GATE_AUDIT_DB_PATH=/app/data/audit.db \
+            agent-gate:ci
           trap 'docker rm -f agent-gate-ci >/dev/null 2>&1 || true' EXIT
+          HEALTH_OK=0
           for i in $(seq 1 15); do
             if BODY=$(curl -sf http://127.0.0.1:8000/health); then
               echo "Health response: $BODY"
               python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["status"] == "ok", d; assert d["service"] == "agent-gate", d' "$BODY"
-              exit 0
+              HEALTH_OK=1
+              break
             fi
             sleep 1
           done
-          echo "Container failed health check. Logs:"
-          docker logs agent-gate-ci
-          exit 1
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            echo "Container failed health check. Logs:"
+            docker logs agent-gate-ci
+            exit 1
+          fi
+          EVAL_BODY=$(curl -sf -X POST http://127.0.0.1:8000/evaluate \
+            -H 'Content-Type: application/json' \
+            -d '{"agent_id":"ci-smoke","tool":"read_file","arguments":{"path":"sandbox/readme.txt"},"context":{}}')
+          echo "Evaluate response: $EVAL_BODY"
+          DECISION_ID=$(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["action"] == "allow", d; assert d["rule_id"] == "allow-read-sandbox", d; print(d["decision_id"])' "$EVAL_BODY")
+          docker exec agent-gate-ci python -c "import sqlite3, sys; conn = sqlite3.connect('/app/data/audit.db'); row = conn.execute('SELECT id, action, rule_id, length(policy_hash) FROM audit_log WHERE id = ?', (sys.argv[1],)).fetchone(); assert row is not None, 'Missing audit row'; assert row[1] == 'allow' and row[2] == 'allow-read-sandbox' and row[3] == 64, row; print('Audit row verified:', row)" "$DECISION_ID"

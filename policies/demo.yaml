@@ -1,0 +1,44 @@
+# =============================================================================
+# DEMO-ONLY POLICY — DO NOT USE IN PRODUCTION
+# =============================================================================
+# Loaded ONLY when AGENT_GATE_POLICY_PATH is explicitly set to this file
+# (e.g., by scripts/demo.py or CI docker-smoke). Omits rate_limit and
+# sensitivity_labels so allow, needs_approval, and deny are all reachable.
+version: 1
+default_action: deny
+require_approval_for_writes: true
+
+rules:
+  - id: allow-read-sandbox
+    tool: read_file
+    action: allow
+    description: Demo-only rule allowing reads inside ./sandbox.
+    allowed_paths:
+      - "./sandbox"
+    forbidden_args:
+      - "follow_symlinks"
+
+  - id: allow-http-example
+    tool: http_get
+    action: allow
+    description: Demo-only rule allowing outbound GET requests to example.com.
+    allowed_domains:
+      - "example.com"
+    allowed_args:
+      method:
+        - "GET"
+
+  - id: approve-send-email
+    tool: send_email
+    action: needs_approval
+    description: Demo-only rule requiring approval for email to @example.com.
+    is_write: true
+    allowed_recipients:
+      - "@example.com"
+    forbidden_args:
+      - "bcc"
+
+  - id: deny-shell-exec
+    tool: shell_exec
+    action: deny
+    description: Demo-only rule explicitly denying shell execution.

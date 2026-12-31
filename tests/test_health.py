@@ -12,7 +12,7 @@ from agent_gate.config import Settings, load_settings
 
 def test_health_endpoint_returns_ok_in_demo_mode() -> None:
     app = create_app(Settings(mode="demo"))
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
 
     response = client.get("/health")
 
@@ -27,7 +27,7 @@ def test_health_endpoint_returns_ok_in_demo_mode() -> None:
 
 def test_health_endpoint_reflects_live_mode() -> None:
     app = create_app(Settings(mode="live"))
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
 
     response = client.get("/health")
 
@@ -41,12 +41,70 @@ def test_load_settings_defaults_to_demo_mode(monkeypatch: pytest.MonkeyPatch) ->
         "AGENT_GATE_PORT",
         "AGENT_GATE_MODE",
         "AGENT_GATE_LOG_LEVEL",
+        "AGENT_GATE_POLICY_PATH",
+        "AGENT_GATE_AUDIT_DB_PATH",
+        "AGENT_GATE_MAX_BODY_BYTES",
+        "AGENT_GATE_DB_BUSY_TIMEOUT_MS",
     ):
         monkeypatch.delenv(var, raising=False)
 
     settings = load_settings()
 
     assert settings == Settings(host="127.0.0.1", port=8000, mode="demo", log_level="INFO")
+    assert settings.policy_path.as_posix() == "policies/example.yaml"
+    assert settings.audit_db_path.as_posix() == "data/audit.db"
+    assert settings.max_body_bytes == 65536
+    assert settings.db_busy_timeout_ms == 5000
+
+
+def test_load_settings_reads_day5_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_GATE_POLICY_PATH", "  policies/demo.yaml  ")
+    monkeypatch.setenv("AGENT_GATE_AUDIT_DB_PATH", "  custom/audit.db  ")
+    monkeypatch.setenv("AGENT_GATE_MAX_BODY_BYTES", "4096")
+    monkeypatch.setenv("AGENT_GATE_DB_BUSY_TIMEOUT_MS", "2500")
+
+    settings = load_settings()
+
+    assert settings.policy_path.as_posix() == "policies/demo.yaml"
+    assert settings.audit_db_path.as_posix() == "custom/audit.db"
+    assert settings.max_body_bytes == 4096
+    assert settings.db_busy_timeout_ms == 2500
+
+
+@pytest.mark.parametrize(
+    "env_name",
+    ["AGENT_GATE_POLICY_PATH", "AGENT_GATE_AUDIT_DB_PATH"],
+)
+def test_load_settings_rejects_empty_path_env(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+) -> None:
+    monkeypatch.setenv(env_name, "   ")
+
+    with pytest.raises(ValueError, match=env_name):
+        load_settings()
+
+
+@pytest.mark.parametrize(
+    ("env_name", "bad_value"),
+    [
+        ("AGENT_GATE_MAX_BODY_BYTES", "0"),
+        ("AGENT_GATE_MAX_BODY_BYTES", "1048577"),
+        ("AGENT_GATE_MAX_BODY_BYTES", "abc"),
+        ("AGENT_GATE_DB_BUSY_TIMEOUT_MS", "0"),
+        ("AGENT_GATE_DB_BUSY_TIMEOUT_MS", "60001"),
+        ("AGENT_GATE_DB_BUSY_TIMEOUT_MS", "xyz"),
+    ],
+)
+def test_load_settings_rejects_invalid_day5_ints(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    bad_value: str,
+) -> None:
+    monkeypatch.setenv(env_name, bad_value)
+
+    with pytest.raises(ValueError, match=env_name):
+        load_settings()
 
 
 def test_load_settings_rejects_invalid_mode(monkeypatch: pytest.MonkeyPatch) -> None:
