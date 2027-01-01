@@ -40,6 +40,9 @@ jobs:
       - name: Run tests with coverage gate
         run: pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85
 
+      - name: Run mock agent demo
+        run: python scripts/agent_demo.py
+
       - name: Dependency vulnerability scan
         run: pip-audit
 
