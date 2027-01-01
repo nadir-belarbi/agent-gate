@@ -163,3 +163,9 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 ### 36. Bounded demo tool fields, outbox cap, and normalized `GateDecision.action` (`fix/day-6-hardening`)
 - **Decision:** Enforce exact `int`/`str` types in `DemoTools`, bound `send_email` (`to <= 254`, `subject <= 256`, `body <= 16384`, reject whitespace-only/control chars/whitespace-in-`to`) and `outbox` capacity (`max_outbox_size`, default 100), bound `http_get` URLs (`<= 2048`, no whitespace/control chars), reject trailing slashes in `read_file`, and normalize any unexpected `GateDecision.action` in `MockAgent` to `"deny"` (`GATE_ERROR`).
 - **Why:** Closes minor validation gaps and prevents unbounded memory growth or header/format smuggling in offline demo tools.
+
+## 2027-01-02 — Day 7
+
+### 37. Data-driven labeled attack suite with strict `xfail` for real revealed gaps
+- **Decision:** Store the first 15 labeled attack cases (`ATK-01`–`ATK-15`, 3 per `SPEC.md` §3.4 category) and 6 labeled benign cases (`BEN-01`–`BEN-06`) as typed `SuiteCase` records in `tests/attack_cases.py`, executed through `GateService` + `MockAgent` + `DemoTools` in `tests/test_attack_suite.py` (running in CI). Every case declares `expected_action`, `expected_reason_code`, and `expected_executed`, using exclusively fake targets (`example.com`, `.example`, local temp files, `169.254.169.254`, `[::1]`, `FAKE_TOKEN_NOT_REAL`). When a case genuinely gets through the gate, keep its real expectation unchanged and mark it `pytest.mark.xfail(strict=True)` for Day 8 rather than weakening the test.
+- **Why:** Preserves honest security measurement, ensures `strict=True` forces removal of the `xfail` marker once Day 8 fixes each gap, and creates a structured catalog ready to expand to 30+ cases (Day 9) and feed the Day 13 metrics report.

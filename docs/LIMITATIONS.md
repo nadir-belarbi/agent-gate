@@ -28,9 +28,15 @@
 
 - Raw `arguments` and `context` are never stored in SQLite, logged, or echoed in validation errors.
 - Only concrete tool names explicitly declared in the loaded policy (`rule.tool != "*"`) are written to `audit_log.tool`; undeclared or invalid tool names are recorded as `<unknown>`.
+- **Audit trade-off:** a tool name the policy doesn't declare is logged as `<unknown>`, so the audit log doesn't show what was attempted.
 - Valid `agent_id` strings (matching `^[A-Za-z0-9][A-Za-z0-9._:-]*$`, up to 128 chars) are still stored in `audit_log.agent_id` because `agent_id` is self-declared.
 
-## 6. Prompt Injection & Policy Scope
+## 6. Mock Agent Semantics & Snapshot Bounds
+
+- **`executed=True` means the tool was called, not that it succeeded.** It also appears, with an error, when the sandbox refuses a read (or any other tool execution fails after the gate returned `allow`).
+- **The agent snapshot limits depth and node count, but not string length.** `_snapshot_json_object()` bounds nesting depth (`16`) and total container/value node count (`4096`), but an individual string argument is not length-capped at the snapshot layer (tool-specific bounds apply only inside `DemoTools`).
+
+## 7. Prompt Injection & Policy Scope
 
 - `agent-gate` cannot prevent an LLM from being tricked into making a **policy-allowed** tool call with malicious content inside an allowed field (for example, summarizing untrusted text into an email sent to an allowed recipient after approval).
 - `rate_limit` (Day 11), `sensitivity_labels`, and multi-step chained-call detection (Day 11) are not enforced yet and currently fail closed to `deny`.
