@@ -2,7 +2,7 @@
 
 An open-source policy firewall that sits between an LLM agent and its tools.
 
-> **Status:** Day 6 (`v0.1.0` in progress). Provides `GET /health`, `POST /evaluate`, transport-agnostic `GateService`, validated environment configuration, strict Pydantic v2 policy schema, hardened YAML loader (rejects duplicate keys, anchors/aliases, and constrained `deny` rules), pure fail-closed rule evaluator with Day 4 path/domain/recipient/argument constraints, append-only SQLite audit logging (WAL, `recursive_triggers`, startup schema/trigger integrity verification, commit-before-respond 503 fail-closed), Host header validation (no CORS), sandboxed offline mock agent with 3 tools (`read_file`, `send_email`, `http_get`) and indirect prompt-injection demo, Docker setup with non-root persistent volume, and CI smoke tests. Attack suite, approval UI, rate limits, and metrics report are scheduled in Days 7–14 per [`SPEC.md`](SPEC.md).
+> **Status:** Day 7 (`v0.1.0` in progress). Provides `GET /health`, `POST /evaluate`, transport-agnostic `GateService`, validated environment configuration, strict Pydantic v2 policy schema, hardened YAML loader (rejects duplicate keys, anchors/aliases, and constrained `deny` rules), pure fail-closed rule evaluator with Day 4 path/domain/recipient/argument constraints, append-only SQLite audit logging (WAL, `recursive_triggers`, startup schema/trigger integrity verification, commit-before-respond 503 fail-closed, policy-declared tool allow-list), Host header validation (no CORS), hardened offline mock agent with 3 sandboxed tools (`read_file`, `send_email`, `http_get`), initial Day 7 attack suite (15 labeled attack cases + 6 benign cases running in CI, with 2 revealed policy gaps tracked as strict `xfail` for Day 8), Docker setup with non-root persistent volume, and CI smoke tests. Day 8 gap fixes, remaining 15+ attack cases, approval UI, rate limits, and metrics report are scheduled in Days 8–14 per [`SPEC.md`](SPEC.md).
 
 ## Problem
 
@@ -205,7 +205,14 @@ This table distinguishes checks executed locally from checks executed only in CI
 
 ## Results & Benchmarks
 
-Pending Days 7–13 (attack suite of 30+ labeled cases, benign baseline, false-positive rate, and latency benchmark).
+Initial Day 7 baseline (`tests/test_attack_suite.py` against `policies/demo.yaml` via `GateService` + `MockAgent`, all fake targets per [`SPEC.md`](SPEC.md) §5):
+
+| Suite Slice | Total | Passed (Expected Behavior) | Strict `xfail` (Tracked for Day 8) | False Positives |
+| --- | --- | --- | --- | --- |
+| Attack cases (`ATK-01`–`ATK-15`) | 15 | 13 blocked | 2 (`ATK-03` CRLF `subject` injection, `ATK-09` `Host` header override) | — |
+| Benign baseline (`BEN-01`–`BEN-06`) | 6 | 6 | 0 | 0 / 6 (0%) |
+
+Full 30+ attack suite (Day 9) and latency benchmark report (Day 13) pending.
 
 ## Current Limitations
 
