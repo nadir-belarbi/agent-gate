@@ -125,3 +125,11 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 ### 27. Localhost-only Docker port publishing with persistent volume
 - **Decision:** Keep Uvicorn bound to `0.0.0.0:8000` inside the container while publishing `127.0.0.1:8000:8000` in `docker-compose.yml` and CI `docker-smoke`, and mount a named volume `agent_gate_data:/app/data` under non-root `appuser` with `read_only: true`.
 - **Why:** Container port forwarding requires `0.0.0.0` inside the namespace, while `127.0.0.1:8000:8000` keeps the unauthenticated service off external network interfaces and persists SQLite data across container restarts.
+
+### 28. Extract transport-agnostic `GateService` shared by HTTP and Python library callers
+- **Decision:** Implement `GateService` and `GateDecision` in `src/agent_gate/gate.py` (exported from `agent_gate`) holding the immutable `Policy`, SHA-256 `policy_hash`, and `AuditStore`, with synchronous `evaluate(request)` and `record_rejected(...)` methods that commit to SQLite before returning. Refactor `POST /evaluate` in `app.py` to delegate to `GateService` via `anyio.to_thread.run_sync`.
+- **Why:** Satisfies `SPEC.md` §3.2 (REST API and Python library) without duplicating evaluation or audit-commit logic, and gives Day 6's demo agent a single fail-closed entrypoint.
+
+### 29. Configurable `Host` allow-list with IPv6 loopback support and explicit `testserver` rejection
+- **Decision:** Move the `Host` allow-list into `Settings.allowed_hosts` (`AGENT_GATE_ALLOWED_HOSTS`) defaulting to `("localhost", "127.0.0.1", "[::1]")`. Parse bracketed IPv6 hosts and optional ports strictly in `is_valid_host_header`. Reject empty values, `"*"`, and `"testserver"` in `load_settings()` and keep tests passing `base_url="http://127.0.0.1:8000"`.
+- **Why:** Supports IPv6 loopback clients cleanly while keeping DNS rebinding protection strict and ensuring test-client hostnames can never leak into runtime defaults.

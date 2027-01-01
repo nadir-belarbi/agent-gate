@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
+import functools
 import logging
-import os
-import stat
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
-from pathlib import Path
 from typing import Literal
 
+import anyio
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -20,17 +16,10 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent_gate import __version__
-from agent_gate.audit import AuditEntry, AuditLogger, AuditWriteError
+from agent_gate.audit import AuditWriteError
 from agent_gate.config import Mode, Settings, load_settings
-from agent_gate.policy import (
-    MAX_POLICY_BYTES,
-    DecisionAction,
-    Policy,
-    PolicyLoadError,
-    evaluate,
-    load_policy_text,
-    validate_request,
-)
+from agent_gate.gate import GateDecision, GateService, new_decision_id
+from agent_gate.policy import DecisionAction, validate_request
 from agent_gate.policy import RequestValidationError as PolicyRequestValidationError
 from agent_gate.request_parser import (
     REASON_CODE_AUDIT_UNAVAILABLE,
@@ -48,7 +37,6 @@ from agent_gate.request_parser import (
     is_valid_json_content_type,
     parse_strict_json_object,
     read_body_limited,
-    reason_code_for_decision,
 )
 
 logger = logging.getLogger("agent_gate")
@@ -80,52 +68,6 @@ class EvaluateResponse(BaseModel):
     reason: str
 
 
-def _utc_timestamp() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
-
-
-def _new_decision_id() -> str:
-    return str(uuid.uuid4())
-
-
-def _load_policy_with_hash(path: Path) -> tuple[Policy, str]:
-    """Read raw policy bytes once, hash them with SHA-256, and validate strictly."""
-    try:
-        with path.open("rb") as handle:
-            file_stat = os.fstat(handle.fileno())
-            if not stat.S_ISREG(file_stat.st_mode):
-                raise PolicyLoadError("Policy path is not a regular file.")
-            if file_stat.st_size > MAX_POLICY_BYTES:
-                raise PolicyLoadError(
-                    f"Policy file exceeds maximum size of {MAX_POLICY_BYTES} bytes."
-                )
-            raw_bytes = handle.read(MAX_POLICY_BYTES + 1)
-    except PolicyLoadError:
-        raise
-    except FileNotFoundError:
-        raise PolicyLoadError("Policy file was not found.") from None
-    except OSError:
-        if path.is_dir():
-            raise PolicyLoadError("Policy path is not a regular file.") from None
-        raise PolicyLoadError("Unable to read policy file.") from None
-
-    if len(raw_bytes) > MAX_POLICY_BYTES:
-        raise PolicyLoadError(f"Policy file exceeds maximum size of {MAX_POLICY_BYTES} bytes.")
-
-    try:
-        raw_text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        raise PolicyLoadError("Policy file is not valid UTF-8.") from None
-
-    policy = load_policy_text(raw_text, max_bytes=MAX_POLICY_BYTES)
-    policy_hash = hashlib.sha256(raw_bytes).hexdigest()
-
-    if path.name == "demo.yaml":
-        logger.warning("Loaded demo-only policy file; do not use in production.")
-
-    return policy, policy_hash
-
-
 def _deny_json(
     *,
     status_code: int,
@@ -142,32 +84,15 @@ def _deny_json(
     return JSONResponse(status_code=status_code, content=payload.model_dump())
 
 
-async def _commit_and_respond(
+async def _run_gate_call(
+    fn: Callable[[], GateDecision],
     *,
-    audit_logger: AuditLogger,
-    policy_hash: str,
-    agent_id: str,
-    tool: str,
-    action: DecisionAction,
-    rule_id: str | None,
-    reason_code: str,
-    reason: str,
     status_code: int,
 ) -> JSONResponse:
-    decision_id = _new_decision_id()
-    entry = AuditEntry(
-        id=decision_id,
-        timestamp_utc=_utc_timestamp(),
-        agent_id=agent_id,
-        tool=tool,
-        action=action,
-        rule_id=rule_id,
-        reason_code=reason_code,
-        policy_hash=policy_hash,
-    )
     try:
-        await audit_logger.record_async(entry)
+        decision = await anyio.to_thread.run_sync(fn)
     except AuditWriteError:
+        decision_id = new_decision_id()
         logger.error(
             "audit_write_failed decision_id=%s status_code=503 reason_code=%s",
             decision_id,
@@ -181,28 +106,45 @@ async def _commit_and_respond(
 
     logger.info(
         "decision_recorded decision_id=%s status_code=%d action=%s rule_id=%s reason_code=%s",
-        decision_id,
+        decision.decision_id,
         status_code,
-        action,
-        rule_id if rule_id is not None else "none",
-        reason_code,
+        decision.action,
+        decision.rule_id if decision.rule_id is not None else "none",
+        decision.reason_code,
     )
     payload = EvaluateResponse(
-        decision_id=decision_id,
-        action=action,
-        rule_id=rule_id,
-        reason=reason,
+        decision_id=decision.decision_id,
+        action=decision.action,
+        rule_id=decision.rule_id,
+        reason=decision.reason,
     )
     return JSONResponse(status_code=status_code, content=payload.model_dump())
 
 
-def _get_runtime_state(service: FastAPI) -> tuple[Policy, str, AuditLogger] | None:
-    policy: Policy | None = getattr(service.state, "policy", None)
-    policy_hash: str | None = getattr(service.state, "policy_hash", None)
-    audit_logger: AuditLogger | None = getattr(service.state, "audit_logger", None)
-    if policy is None or policy_hash is None or audit_logger is None:
-        return None
-    return policy, policy_hash, audit_logger
+async def _reject_and_respond(
+    *,
+    gate: GateService,
+    agent_id: str,
+    tool: str,
+    reason_code: str,
+    reason: str,
+    status_code: int,
+) -> JSONResponse:
+    return await _run_gate_call(
+        functools.partial(
+            gate.record_rejected,
+            agent_id=agent_id,
+            tool=tool,
+            reason_code=reason_code,
+            reason=reason,
+        ),
+        status_code=status_code,
+    )
+
+
+def _get_gate(service: FastAPI) -> GateService | None:
+    gate: GateService | None = getattr(service.state, "gate", None)
+    return gate
 
 
 def _is_evaluate_post(request: Request) -> bool:
@@ -215,15 +157,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
-        policy, policy_hash = _load_policy_with_hash(resolved.policy_path)
-        audit_logger = AuditLogger(
+        gate = GateService.from_paths(
+            resolved.policy_path,
             resolved.audit_db_path,
             busy_timeout_ms=resolved.db_busy_timeout_ms,
         )
-        audit_logger.initialize()
-        app_instance.state.policy = policy
-        app_instance.state.policy_hash = policy_hash
-        app_instance.state.audit_logger = audit_logger
+        app_instance.state.gate = gate
         yield
 
     service = FastAPI(
@@ -239,17 +178,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         raw_headers: list[tuple[bytes, bytes]] = request.scope.get("headers", [])
-        if not is_valid_host_header(raw_headers):
-            state = _get_runtime_state(service)
-            if _is_evaluate_post(request) and state is not None:
-                _, policy_hash, audit_logger = state
-                return await _commit_and_respond(
-                    audit_logger=audit_logger,
-                    policy_hash=policy_hash,
+        if not is_valid_host_header(raw_headers, allowed_hosts=resolved.allowed_hosts):
+            gate = _get_gate(service)
+            if _is_evaluate_post(request) and gate is not None:
+                return await _reject_and_respond(
+                    gate=gate,
                     agent_id=SENTINEL_UNKNOWN,
                     tool=SENTINEL_UNKNOWN,
-                    action="deny",
-                    rule_id=None,
                     reason_code=REASON_CODE_INVALID_HOST,
                     reason=REASON_INVALID_HOST,
                     status_code=400,
@@ -263,23 +198,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _exc: RequestValidationError,
     ) -> JSONResponse:
         if _is_evaluate_post(request):
-            state = _get_runtime_state(service)
-            if state is not None:
-                _, policy_hash, audit_logger = state
-                return await _commit_and_respond(
-                    audit_logger=audit_logger,
-                    policy_hash=policy_hash,
+            gate = _get_gate(service)
+            if gate is not None:
+                return await _reject_and_respond(
+                    gate=gate,
                     agent_id=SENTINEL_UNKNOWN,
                     tool=SENTINEL_UNKNOWN,
-                    action="deny",
-                    rule_id=None,
                     reason_code=REASON_CODE_VALIDATION_ERROR,
                     reason=REASON_VALIDATION_FAILED,
                     status_code=422,
                 )
         return _deny_json(
             status_code=422,
-            decision_id=_new_decision_id(),
+            decision_id=new_decision_id(),
             reason=REASON_VALIDATION_FAILED,
         )
 
@@ -290,7 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         return _deny_json(
             status_code=exc.status_code,
-            decision_id=_new_decision_id(),
+            decision_id=new_decision_id(),
             reason="Denied: request could not be processed.",
         )
 
@@ -301,23 +232,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         logger.error("unhandled_error exception_type=%s", type(exc).__name__)
         if _is_evaluate_post(request):
-            state = _get_runtime_state(service)
-            if state is not None:
-                _, policy_hash, audit_logger = state
-                return await _commit_and_respond(
-                    audit_logger=audit_logger,
-                    policy_hash=policy_hash,
+            gate = _get_gate(service)
+            if gate is not None:
+                return await _reject_and_respond(
+                    gate=gate,
                     agent_id=SENTINEL_UNKNOWN,
                     tool=SENTINEL_UNKNOWN,
-                    action="deny",
-                    rule_id=None,
                     reason_code=REASON_CODE_INTERNAL_ERROR,
                     reason=REASON_INTERNAL_ERROR,
                     status_code=500,
                 )
         return _deny_json(
             status_code=500,
-            decision_id=_new_decision_id(),
+            decision_id=new_decision_id(),
             reason=REASON_INTERNAL_ERROR,
         )
 
@@ -336,24 +263,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tags=["policy"],
     )
     async def evaluate_endpoint(request: Request) -> JSONResponse:
-        state = _get_runtime_state(service)
-        if state is None:
+        gate = _get_gate(service)
+        if gate is None:
             return _deny_json(
                 status_code=503,
-                decision_id=_new_decision_id(),
+                decision_id=new_decision_id(),
                 reason=REASON_AUDIT_UNAVAILABLE,
             )
 
-        policy, policy_hash, audit_logger = state
-
         if not is_valid_json_content_type(request.headers.get("content-type")):
-            return await _commit_and_respond(
-                audit_logger=audit_logger,
-                policy_hash=policy_hash,
+            return await _reject_and_respond(
+                gate=gate,
                 agent_id=SENTINEL_UNKNOWN,
                 tool=SENTINEL_UNKNOWN,
-                action="deny",
-                rule_id=None,
                 reason_code=REASON_CODE_INVALID_CONTENT_TYPE,
                 reason=REASON_INVALID_CONTENT_TYPE,
                 status_code=415,
@@ -362,13 +284,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             raw_body = await read_body_limited(request, resolved.max_body_bytes)
         except PayloadTooLargeError:
-            return await _commit_and_respond(
-                audit_logger=audit_logger,
-                policy_hash=policy_hash,
+            return await _reject_and_respond(
+                gate=gate,
                 agent_id=SENTINEL_UNKNOWN,
                 tool=SENTINEL_UNKNOWN,
-                action="deny",
-                rule_id=None,
                 reason_code=REASON_CODE_PAYLOAD_TOO_LARGE,
                 reason=REASON_PAYLOAD_TOO_LARGE,
                 status_code=413,
@@ -377,13 +296,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             raw_obj = parse_strict_json_object(raw_body)
         except MalformedJsonError:
-            return await _commit_and_respond(
-                audit_logger=audit_logger,
-                policy_hash=policy_hash,
+            return await _reject_and_respond(
+                gate=gate,
                 agent_id=SENTINEL_UNKNOWN,
                 tool=SENTINEL_UNKNOWN,
-                action="deny",
-                rule_id=None,
                 reason_code=REASON_CODE_INVALID_JSON,
                 reason=REASON_INVALID_JSON,
                 status_code=400,
@@ -393,28 +309,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tool_request = validate_request(raw_obj)
         except PolicyRequestValidationError:
             safe_agent, safe_tool = extract_safe_audit_fields(raw_obj)
-            return await _commit_and_respond(
-                audit_logger=audit_logger,
-                policy_hash=policy_hash,
+            return await _reject_and_respond(
+                gate=gate,
                 agent_id=safe_agent,
                 tool=safe_tool,
-                action="deny",
-                rule_id=None,
                 reason_code=REASON_CODE_VALIDATION_ERROR,
                 reason=REASON_VALIDATION_FAILED,
                 status_code=422,
             )
 
-        decision = evaluate(policy, tool_request)
-        return await _commit_and_respond(
-            audit_logger=audit_logger,
-            policy_hash=policy_hash,
-            agent_id=tool_request.agent_id,
-            tool=tool_request.tool,
-            action=decision.action,
-            rule_id=decision.rule_id,
-            reason_code=reason_code_for_decision(decision.reason),
-            reason=decision.reason,
+        return await _run_gate_call(
+            functools.partial(gate.evaluate, tool_request),
             status_code=200,
         )
 

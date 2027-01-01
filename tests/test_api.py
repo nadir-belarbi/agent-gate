@@ -15,7 +15,6 @@ import pytest
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 
-import agent_gate.app as app_module
 import agent_gate.audit as audit_module
 from agent_gate.app import (
     REASON_AUDIT_UNAVAILABLE,
@@ -29,6 +28,7 @@ from agent_gate.app import (
 )
 from agent_gate.audit import AuditLogger
 from agent_gate.config import Settings
+from agent_gate.gate import load_policy_with_hash
 from agent_gate.policy import PolicyLoadError
 from agent_gate.request_parser import (
     SENTINEL_INVALID,
@@ -169,7 +169,7 @@ def test_startup_policy_read_handles_oserror_and_growth_race(
 
     monkeypatch.setattr(Path, "open", fail_open)
     with pytest.raises(PolicyLoadError, match="Unable to read policy file"):
-        app_module._load_policy_with_hash(policy_file)
+        load_policy_with_hash(policy_file)
 
     class _FakeStat:
         st_mode = 0o100644
@@ -191,7 +191,7 @@ def test_startup_policy_read_handles_oserror_and_growth_race(
     monkeypatch.setattr(Path, "open", lambda *_a, **_kw: _FakeHandle())
     monkeypatch.setattr(os, "fstat", lambda _fd: _FakeStat())
     with pytest.raises(PolicyLoadError, match="exceeds maximum size"):
-        app_module._load_policy_with_hash(policy_file)
+        load_policy_with_hash(policy_file)
 
     class _FakeDirStat:
         st_mode = 0o040000
@@ -199,7 +199,7 @@ def test_startup_policy_read_handles_oserror_and_growth_race(
 
     monkeypatch.setattr(os, "fstat", lambda _fd: _FakeDirStat())
     with pytest.raises(PolicyLoadError, match="not a regular file"):
-        app_module._load_policy_with_hash(policy_file)
+        load_policy_with_hash(policy_file)
 
 
 def test_evaluate_allow_needs_approval_and_deny_with_demo_policy(tmp_path: Path) -> None:
@@ -456,19 +456,43 @@ def test_evaluate_validation_error_keeps_valid_agent_and_tool(tmp_path: Path) ->
 
 def test_host_header_validation_and_no_cors() -> None:
     assert is_valid_host_header([(b"host", b"localhost")]) is True
+    assert is_valid_host_header([(b"host", b"LOCALHOST")]) is True
+    assert is_valid_host_header([(b"host", b"Localhost:8000")]) is True
     assert is_valid_host_header([(b"host", b"LOCALHOST:8000")]) is True
     assert is_valid_host_header([(b"host", b"127.0.0.1:8000")]) is True
+    assert is_valid_host_header([(b"host", b"[::1]")]) is True
+    assert is_valid_host_header([(b"host", b"[::1]:8000")]) is True
     assert is_valid_host_header([]) is False
     assert is_valid_host_header([(b"host", b"localhost"), (b"host", b"127.0.0.1")]) is False
     assert is_valid_host_header([(b"host", b"\xff")]) is False
     assert is_valid_host_header([(b"host", b"")]) is False
     assert is_valid_host_header([(b"host", b"evil.example")]) is False
+    assert is_valid_host_header([(b"host", b"testserver")]) is False
+    assert is_valid_host_header([(b"host", b"testserver")], allowed_hosts=("testserver",)) is False
+    assert is_valid_host_header([(b"host", b"*")], allowed_hosts=("*",)) is False
     assert is_valid_host_header([(b"host", b"127.0.0.1.evil.example")]) is False
     assert is_valid_host_header([(b"host", b"localhost:bad")]) is False
     assert is_valid_host_header([(b"host", b"localhost:0")]) is False
     assert is_valid_host_header([(b"host", b"localhost:65536")]) is False
     assert is_valid_host_header([(b"host", b"localhost:1:2")]) is False
     assert is_valid_host_header([(b"host", b"local host")]) is False
+    assert is_valid_host_header([(b"host", b"[::1]:0")]) is False
+    assert is_valid_host_header([(b"host", b"[::1]:99999")]) is False
+    assert is_valid_host_header([(b"host", b"[::1]:")]) is False
+    assert is_valid_host_header([(b"host", b"[::1]:abc")]) is False
+    assert is_valid_host_header([(b"host", b"[::1]:1:2")]) is False
+    assert is_valid_host_header([(b"host", b"[::1]extra")]) is False
+    assert is_valid_host_header([(b"host", b"[::1%25lo]")]) is False
+    assert is_valid_host_header([(b"host", b"[::1%lo]")]) is False
+    assert is_valid_host_header([(b"host", b"[not-ipv6]")]) is False
+    assert is_valid_host_header([(b"host", b"[[::1]]")]) is False
+    assert is_valid_host_header([(b"host", b"[::1")]) is False
+    assert is_valid_host_header([(b"host", b"[]")]) is False
+    assert is_valid_host_header([(b"host", b"127.0.0.1]")]) is False
+    assert (
+        is_valid_host_header([(b"host", b"custom.local")], allowed_hosts=("custom.local",)) is True
+    )
+    assert is_valid_host_header([(b"host", b"127.0.0.1")], allowed_hosts=("custom.local",)) is False
 
 
 def test_evaluate_blocks_bad_host_header_and_has_no_cors(tmp_path: Path) -> None:
@@ -479,7 +503,42 @@ def test_evaluate_blocks_bad_host_header_and_has_no_cors(tmp_path: Path) -> None
             {"agent_id": "a", "tool": "read_file", "arguments": {}, "context": {}},
             headers={"Host": "attacker.example"},
         )
+        testserver_eval = _post_json(
+            client,
+            {"agent_id": "a", "tool": "read_file", "arguments": {}, "context": {}},
+            headers={"Host": "testserver"},
+        )
+        zone_eval = _post_json(
+            client,
+            {"agent_id": "a", "tool": "read_file", "arguments": {}, "context": {}},
+            headers={"Host": "[::1%25lo]"},
+        )
+        invalid_ipv6_eval = _post_json(
+            client,
+            {"agent_id": "a", "tool": "read_file", "arguments": {}, "context": {}},
+            headers={"Host": "[not-ipv6]"},
+        )
+        zero_port_ipv6_eval = _post_json(
+            client,
+            {"agent_id": "a", "tool": "read_file", "arguments": {}, "context": {}},
+            headers={"Host": "[::1]:0"},
+        )
         bad_health = client.get("/health", headers={"Host": "attacker.example"})
+        upper_host_resp = _post_json(
+            client,
+            {"agent_id": "a", "tool": "read_file", "arguments": {"path": "sandbox/a.txt"}},
+            headers={"Host": "LOCALHOST"},
+        )
+        mixed_host_resp = _post_json(
+            client,
+            {"agent_id": "a", "tool": "read_file", "arguments": {"path": "sandbox/a.txt"}},
+            headers={"Host": "Localhost:8000"},
+        )
+        ipv6_resp = _post_json(
+            client,
+            {"agent_id": "a", "tool": "read_file", "arguments": {"path": "sandbox/a.txt"}},
+            headers={"Host": "[::1]:8000"},
+        )
         options_resp = client.options(
             "/evaluate",
             headers={
@@ -496,14 +555,37 @@ def test_evaluate_blocks_bad_host_header_and_has_no_cors(tmp_path: Path) -> None
     assert bad_eval.status_code == 400
     assert bad_eval.json()["action"] == "deny"
     assert bad_eval.json()["reason"] == REASON_INVALID_HOST
+    assert testserver_eval.status_code == 400
+    assert testserver_eval.json()["action"] == "deny"
+    assert zone_eval.status_code == 400
+    assert zone_eval.json()["action"] == "deny"
+    assert invalid_ipv6_eval.status_code == 400
+    assert invalid_ipv6_eval.json()["action"] == "deny"
+    assert zero_port_ipv6_eval.status_code == 400
+    assert zero_port_ipv6_eval.json()["action"] == "deny"
     assert bad_health.status_code == 400
     assert bad_health.json() == {"detail": "Invalid Host header."}
+    assert upper_host_resp.status_code == 200
+    assert upper_host_resp.json()["action"] == "allow"
+    assert mixed_host_resp.status_code == 200
+    assert mixed_host_resp.json()["action"] == "allow"
+    assert ipv6_resp.status_code == 200
+    assert ipv6_resp.json()["action"] == "allow"
     assert "access-control-allow-origin" not in options_resp.headers
     assert "access-control-allow-origin" not in good_resp.headers
 
-    rows = AuditLogger(settings.audit_db_path).fetch_recent(limit=5)
-    assert rows[0].reason_code == "MATCHED_ALLOW"
-    assert rows[1].reason_code == "INVALID_HOST"
+    rows = AuditLogger(settings.audit_db_path).fetch_recent(limit=10)
+    assert [r.reason_code for r in rows] == [
+        "MATCHED_ALLOW",
+        "MATCHED_ALLOW",
+        "MATCHED_ALLOW",
+        "MATCHED_ALLOW",
+        "INVALID_HOST",
+        "INVALID_HOST",
+        "INVALID_HOST",
+        "INVALID_HOST",
+        "INVALID_HOST",
+    ]
 
 
 def test_exception_handlers_fail_closed_without_echoing_input(
@@ -529,7 +611,7 @@ def test_exception_handlers_fail_closed_without_echoing_input(
         def explode_eval(*_args: object, **_kwargs: object) -> object:
             raise RuntimeError(CANARY)
 
-        monkeypatch.setattr(app_module, "evaluate", explode_eval)
+        monkeypatch.setattr("agent_gate.gate.evaluate_policy", explode_eval)
         eval_boom = _post_json(
             client,
             {"agent_id": "a", "tool": "read_file", "arguments": {"path": "sandbox/a.txt"}},
@@ -588,7 +670,7 @@ def test_exception_handlers_on_evaluate_without_lifespan_state(
     app = create_app(_settings(tmp_path))
 
     def raise_validation(_ct: str | None) -> bool:
-        app.state.audit_logger = None
+        app.state.gate = None
         raise RequestValidationError([])
 
     monkeypatch.setattr("agent_gate.app.is_valid_json_content_type", raise_validation)

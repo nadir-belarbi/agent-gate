@@ -14,7 +14,7 @@ LLM agents invoke tools (files, email, HTTP, databases). A prompt injection hidd
 
 ```mermaid
 flowchart TD
-    A["Client (localhost / 127.0.0.1)"] -->|"POST /evaluate"| B["Host Header Check (no CORS)"]
+    A["Client (localhost / 127.0.0.1 / [::1])"] -->|"POST /evaluate"| B["Host Header Check (no CORS)"]
     B -->|invalid| X1["Audit INVALID_HOST -> 400 deny"]
     B -->|valid| C["Content-Type = application/json"]
     C -->|invalid| X2["Audit INVALID_CONTENT_TYPE -> 415 deny"]
@@ -48,7 +48,10 @@ python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
 
-Start the server with the **default fail-closed policy** (`policies/example.yaml`, which currently denies every call because its rules include `rate_limit` / `sensitivity_labels`):
+Start the server with the **default fail-closed policy** (`policies/example.yaml`):
+
+> [!IMPORTANT]
+> **`policies/example.yaml` intentionally denies `read_file` (and all other calls) until Day 11** because its rules define `rate_limit` and `sensitivity_labels`, which fail closed until implemented (`docs/DECISIONS.md` Decisions 13 and 23). For interactive `allow`, `needs_approval`, and `deny` testing, explicitly pass `AGENT_GATE_POLICY_PATH=policies/demo.yaml` as shown below.
 
 ```powershell
 .\.venv\Scripts\uvicorn.exe agent_gate.app:app --host 127.0.0.1 --port 8000
@@ -65,6 +68,26 @@ $env:AGENT_GATE_POLICY_PATH="policies/demo.yaml"
 ```bash
 # Linux / macOS
 AGENT_GATE_POLICY_PATH=policies/demo.yaml .venv/bin/uvicorn agent_gate.app:app --host 127.0.0.1 --port 8000
+```
+
+### Python Library (`GateService`)
+
+HTTP (`POST /evaluate`) and Python callers share the same fail-closed `GateService` entrypoint (exported from `agent_gate`):
+
+```python
+from pathlib import Path
+from agent_gate import GateService
+from agent_gate.policy import ToolCallRequest
+
+gate = GateService.from_paths(Path("policies/demo.yaml"), Path("data/audit.db"))
+decision = gate.evaluate(
+    ToolCallRequest(
+        agent_id="demo-agent",
+        tool="read_file",
+        arguments={"path": "sandbox/notes.txt"},
+        context={},
+    )
+)
 ```
 
 Run the self-contained demo script (uses a temporary SQLite DB and `policies/demo.yaml`):
@@ -118,7 +141,7 @@ Inside the container, Uvicorn listens on `0.0.0.0:8000` so port forwarding works
 
 ## Example Policy (`policies/example.yaml`)
 
-> Validated at startup by `agent_gate.app._load_policy_with_hash` (SHA-256 hashed from exact raw bytes). Day 4 enforces `allowed_paths`, `allowed_domains`, `allowed_recipients`, `allowed_args`, and `forbidden_args` with fail-closed veto semantics; rules defining `rate_limit` (Day 11) or `sensitivity_labels` still fail closed to `deny` until those checks land. `policies/demo.yaml` omits those two fields strictly for local demos and CI smoke tests.
+> Validated at startup by `agent_gate.gate.load_policy_with_hash` (SHA-256 hashed from exact raw bytes). Day 4 enforces `allowed_paths`, `allowed_domains`, `allowed_recipients`, `allowed_args`, and `forbidden_args` with fail-closed veto semantics; rules defining `rate_limit` (Day 11) or `sensitivity_labels` still fail closed to `deny` until those checks land. `policies/demo.yaml` omits those two fields strictly for local demos and CI smoke tests.
 
 ```yaml
 version: 1
@@ -153,7 +176,7 @@ rules:
 
 ## Threat Model Summary (Day 5)
 
-- **Trust boundary:** `agent-gate` is a localhost-only service (`127.0.0.1` / `localhost`). It validates the `Host` header to resist DNS rebinding and disables CORS entirely.
+- **Trust boundary:** `agent-gate` is a localhost-only service. `Host` validation defaults to `("localhost", "127.0.0.1", "[::1]")` (configurable via `AGENT_GATE_ALLOWED_HOSTS`, rejecting `*` and `testserver`) to resist DNS rebinding, and CORS is disabled entirely.
 - **No caller authentication yet:** `agent_id` is self-declared by the caller; do **not** expose `agent-gate` directly to untrusted networks or the public internet.
 - **Fail-closed everywhere:** Missing/invalid policy or tampered audit schema/triggers prevent startup. Request parsing errors, validation errors, unexpected exceptions, and SQLite write failures never return `allow`.
 - **No secret leakage:** Raw `arguments` and `context` are never persisted to SQLite, echoed in FastAPI validation errors, or written to logs/tracebacks. Audit rows store only bounded metadata (`id`, `timestamp_utc`, `agent_id`, `tool`, `action`, `rule_id`, `reason_code`, `policy_hash`).

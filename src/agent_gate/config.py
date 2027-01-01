@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,14 +14,51 @@ DEFAULT_POLICY_PATH = Path("policies/example.yaml")
 DEFAULT_AUDIT_DB_PATH = Path("data/audit.db")
 DEFAULT_MAX_BODY_BYTES = 65536
 DEFAULT_DB_BUSY_TIMEOUT_MS = 5000
+DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
 
 _VALID_MODES: frozenset[str] = frozenset({"demo", "live"})
+DISALLOWED_HOST_VALUES: frozenset[str] = frozenset({"*", "testserver"})
 _MIN_PORT = 1
 _MAX_PORT = 65535
 _MIN_BODY_BYTES = 1
 _MAX_BODY_BYTES = 1_048_576
 _MIN_BUSY_TIMEOUT_MS = 1
 _MAX_BUSY_TIMEOUT_MS = 60_000
+
+
+def _validate_allowed_host(host: str, *, source: str) -> str:
+    item = host.strip().lower()
+    if (
+        not item
+        or item in DISALLOWED_HOST_VALUES
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F or ch in "/@" for ch in item)
+    ):
+        raise ValueError(f"{source} contains an invalid host entry.")
+    if item.startswith("[") or "]" in item:
+        if not (item.startswith("[") and item.endswith("]")):
+            raise ValueError(f"{source} contains an invalid host entry.")
+        inner = item[1:-1]
+        if "%" in inner:
+            raise ValueError(f"{source} contains an invalid host entry.")
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            raise ValueError(f"{source} contains an invalid host entry.") from None
+    return item
+
+
+def _load_allowed_hosts_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    hosts: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        item = _validate_allowed_host(part, source=name)
+        if item not in seen:
+            seen.add(item)
+            hosts.append(item)
+    return tuple(hosts)
 
 
 def _load_int_env(name: str, default: int, *, min_value: int, max_value: int) -> int:
@@ -59,6 +97,13 @@ class Settings:
     audit_db_path: Path = DEFAULT_AUDIT_DB_PATH
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     db_busy_timeout_ms: int = DEFAULT_DB_BUSY_TIMEOUT_MS
+    allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS
+
+    def __post_init__(self) -> None:
+        if not self.allowed_hosts:
+            raise ValueError("allowed_hosts must not be empty.")
+        for host in self.allowed_hosts:
+            _validate_allowed_host(host, source="allowed_hosts")
 
 
 def load_settings() -> Settings:
@@ -98,6 +143,7 @@ def load_settings() -> Settings:
         min_value=_MIN_BUSY_TIMEOUT_MS,
         max_value=_MAX_BUSY_TIMEOUT_MS,
     )
+    allowed_hosts = _load_allowed_hosts_env("AGENT_GATE_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS)
 
     return Settings(
         host=raw_host,
@@ -108,4 +154,5 @@ def load_settings() -> Settings:
         audit_db_path=audit_db_path,
         max_body_bytes=max_body_bytes,
         db_busy_timeout_ms=db_busy_timeout_ms,
+        allowed_hosts=allowed_hosts,
     )

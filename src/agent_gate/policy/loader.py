@@ -172,8 +172,8 @@ def load_policy_text(raw_text: str, *, max_bytes: int = MAX_POLICY_BYTES) -> Pol
         raise PolicyLoadError(_format_validation_error(exc)) from None
 
 
-def load_policy(path: str | Path, *, max_bytes: int = MAX_POLICY_BYTES) -> Policy:
-    """Safely read, size-check, parse, and validate a YAML policy file."""
+def read_policy_bytes(path: str | Path, *, max_bytes: int = MAX_POLICY_BYTES) -> bytes:
+    """Safely read raw bytes of a regular, size-capped policy file."""
     _validate_max_bytes(max_bytes)
     policy_path = Path(path)
 
@@ -198,6 +198,13 @@ def load_policy(path: str | Path, *, max_bytes: int = MAX_POLICY_BYTES) -> Polic
 
     if len(raw_bytes) > max_bytes:
         raise PolicyLoadError(f"Policy file exceeds maximum size of {max_bytes} bytes.")
+
+    return raw_bytes
+
+
+def load_policy(path: str | Path, *, max_bytes: int = MAX_POLICY_BYTES) -> Policy:
+    """Safely read, size-check, parse, and validate a YAML policy file."""
+    raw_bytes = read_policy_bytes(path, max_bytes=max_bytes)
 
     try:
         raw_text = raw_bytes.decode("utf-8")

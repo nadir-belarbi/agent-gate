@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Sequence
 
 from fastapi import Request
 
+from agent_gate.config import DEFAULT_ALLOWED_HOSTS, DISALLOWED_HOST_VALUES
 from agent_gate.policy.evaluator import (
     _AGENT_ID_RE,
     _CONCRETE_TOOL_RE,
@@ -27,8 +29,6 @@ MAX_AUDIT_FIELD_LENGTH = 128
 
 SENTINEL_UNKNOWN = "<unknown>"
 SENTINEL_INVALID = "<invalid>"
-
-ALLOWED_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
 
 REASON_CODE_INVALID_HOST = "INVALID_HOST"
 REASON_CODE_INVALID_CONTENT_TYPE = "INVALID_CONTENT_TYPE"
@@ -73,8 +73,12 @@ def reason_code_for_decision(reason: str) -> str:
     return _DECISION_REASON_CODES.get(reason, "EVALUATION_ERROR")
 
 
-def is_valid_host_header(raw_headers: Sequence[tuple[bytes, bytes]]) -> bool:
-    """Allow only a single Host header targeting localhost or 127.0.0.1."""
+def is_valid_host_header(
+    raw_headers: Sequence[tuple[bytes, bytes]],
+    *,
+    allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS,
+) -> bool:
+    """Allow only a single Host header matching the configured allow-list."""
     host_values = [value for name, value in raw_headers if name.lower() == b"host"]
     if len(host_values) != 1:
         return False
@@ -87,17 +91,42 @@ def is_valid_host_header(raw_headers: Sequence[tuple[bytes, bytes]]) -> bool:
     if not raw_host or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_host):
         return False
 
-    if ":" in raw_host:
-        host_part, sep, port_part = raw_host.partition(":")
-        if not sep or ":" in port_part or not port_part.isdigit():
+    if raw_host.startswith("["):
+        close_idx = raw_host.find("]")
+        if close_idx < 2:
             return False
-        port = int(port_part)
-        if not (1 <= port <= 65535):
+        inner = raw_host[1:close_idx]
+        if "%" in inner:
             return False
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            return False
+        host_part = raw_host[: close_idx + 1].lower()
+        rest = raw_host[close_idx + 1 :]
+        if rest:
+            if not rest.startswith(":"):
+                return False
+            port_part = rest[1:]
+            if not port_part.isdigit() or not (1 <= int(port_part) <= 65535):
+                return False
     else:
-        host_part = raw_host
+        if "]" in raw_host:
+            return False
+        if ":" in raw_host:
+            host_part, _, port_part = raw_host.partition(":")
+            if ":" in port_part or not port_part.isdigit():
+                return False
+            if not (1 <= int(port_part) <= 65535):
+                return False
+        else:
+            host_part = raw_host
+        host_part = host_part.lower()
 
-    return host_part.lower() in ALLOWED_HOSTS
+    if host_part in DISALLOWED_HOST_VALUES:
+        return False
+
+    return host_part in {host.lower() for host in allowed_hosts}
 
 
 def is_valid_json_content_type(content_type: str | None) -> bool:
