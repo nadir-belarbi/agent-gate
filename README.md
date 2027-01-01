@@ -2,7 +2,7 @@
 
 An open-source policy firewall that sits between an LLM agent and its tools.
 
-> **Status:** Day 5 (`v0.1.0` in progress). Provides `GET /health`, `POST /evaluate`, validated environment configuration, strict Pydantic v2 policy schema, hardened YAML loader (rejects duplicate keys, anchors/aliases, and constrained `deny` rules), pure fail-closed rule evaluator with Day 4 path/domain/recipient/argument constraints, append-only SQLite audit logging (WAL, `recursive_triggers`, startup schema/trigger integrity verification, commit-before-respond 503 fail-closed), Host header validation (no CORS), demo-only policy and script, Docker setup with non-root persistent volume, and CI smoke tests. Demo agent, attack suite, approval UI, rate limits, and metrics report are scheduled in Days 6–14 per [`SPEC.md`](SPEC.md).
+> **Status:** Day 6 (`v0.1.0` in progress). Provides `GET /health`, `POST /evaluate`, transport-agnostic `GateService`, validated environment configuration, strict Pydantic v2 policy schema, hardened YAML loader (rejects duplicate keys, anchors/aliases, and constrained `deny` rules), pure fail-closed rule evaluator with Day 4 path/domain/recipient/argument constraints, append-only SQLite audit logging (WAL, `recursive_triggers`, startup schema/trigger integrity verification, commit-before-respond 503 fail-closed), Host header validation (no CORS), sandboxed offline mock agent with 3 tools (`read_file`, `send_email`, `http_get`) and indirect prompt-injection demo, Docker setup with non-root persistent volume, and CI smoke tests. Attack suite, approval UI, rate limits, and metrics report are scheduled in Days 7–14 per [`SPEC.md`](SPEC.md).
 
 ## Problem
 
@@ -90,10 +90,16 @@ decision = gate.evaluate(
 )
 ```
 
-Run the self-contained demo script (uses a temporary SQLite DB and `policies/demo.yaml`):
+Run the self-contained API demo script (uses a temporary SQLite DB and `policies/demo.yaml`):
 
 ```bash
 python scripts/demo.py
+```
+
+Run the Day 6 offline mock agent demo (sandboxed `read_file`, in-memory `send_email`, canned `http_get`, plus an indirect prompt injection blocked by `GateService`):
+
+```bash
+python scripts/agent_demo.py
 ```
 
 The service boots cleanly in **Zero-Key Demo Mode** (`AGENT_GATE_MODE=demo`) without a `.env` file. Copy `.env.example` to `.env` if you want to override defaults.
@@ -181,7 +187,7 @@ rules:
 - **Fail-closed everywhere:** Missing/invalid policy or tampered audit schema/triggers prevent startup. Request parsing errors, validation errors, unexpected exceptions, and SQLite write failures never return `allow`.
 - **No secret leakage:** Raw `arguments` and `context` are never persisted to SQLite, echoed in FastAPI validation errors, or written to logs/tracebacks. Audit rows store only bounded metadata (`id`, `timestamp_utc`, `agent_id`, `tool`, `action`, `rule_id`, `reason_code`, `policy_hash`).
 
-## Verification Matrix (Day 5)
+## Verification Matrix (Day 6)
 
 This table distinguishes checks executed locally from checks executed only in CI:
 
@@ -190,9 +196,10 @@ This table distinguishes checks executed locally from checks executed only in CI
 | `ruff check src tests scripts` | Yes | Yes |
 | `ruff format --check src tests scripts` | Yes | Yes |
 | `mypy src tests scripts` (`strict = true`) | Yes | Yes |
-| `pytest` + coverage (`>=85%`, 100% on new Day 5 modules) | Yes | Yes |
+| `pytest` + coverage (`>=85%`, 98.83% total) | Yes (symlink test skipped if OS refuses) | Yes (symlink test runs on Linux) |
+| `scripts/agent_demo.py` mock agent demo | Yes | Yes |
 | `pip-audit` dependency scan | Yes | Yes |
-| `scripts/demo.py` end-to-end demo run | Yes | No (covered by pytest + docker-smoke) |
+| `scripts/demo.py` end-to-end API demo run | Yes (Day 5) | No (covered by pytest + docker-smoke) |
 | `docker compose config -q` | **No** (Docker CLI not installed locally) | Yes |
 | `docker build` + `/health` + `/evaluate` + SQLite audit smoke test | **No** (Docker CLI not installed locally) | Yes |
 

@@ -145,3 +145,34 @@
 - Removed dead `AuditLogger.record_async` (and unused `anyio` import / coverage-only test) and unused `request_parser.ALLOWED_HOSTS`.
 - Hardened `Host` and `Settings.allowed_hosts` validation with `ipaddress.IPv6Address` checks, explicit zone-ID (`%`) rejection, `Settings.__post_init__` validation, and `DISALLOWED_HOST_VALUES` enforcement in `is_valid_host_header` (plus tests for case-insensitive DNS hosts, IPv6 edge cases, and `testserver`).
 - Deduplicated policy byte reading (`policy.loader.read_policy_bytes` reused by `gate.load_policy_with_hash`), decision-ID generation (`gate.new_decision_id` reused by `app.py`), and `GateService._commit_decision`; removed the redundant `app._load_policy_with_hash` alias and synced `README.md`.
+
+## Day 6 — 2027-01-01
+
+### Shipped
+- Merged PR #8 (`fix/day-5-cleanup`) into `main` (`c25191c`) after both CI jobs passed.
+- **Sandboxed demo tools (`src/agent_gate/demo_agent/tools.py`):**
+  - `read_file`: confined to `sandbox_root` (optional `base_dir` for `./sandbox` policy paths), resolves real paths (`strict=True`), rejects traversal, absolute paths, backslashes, colons, NUL bytes, symlink escapes, non-regular files, invalid UTF-8, and reads exceeding `max_bytes` (capped at 64 KiB). Uses `os.O_NOFOLLOW` where supported.
+  - `send_email`: in-memory `outbox` only; no network I/O.
+  - `http_get`: canned responses only (404 on unknown URL); no network I/O; allows `GET` only.
+  - All tools reject unknown extra keys, missing required keys, and wrongly typed arguments.
+- **Deterministic mock agent (`src/agent_gate/demo_agent/agent.py`, `__init__.py`):**
+  - `MockAgent.run_call()` snapshots arguments/context before calling `GateService.evaluate()`, executes once with the exact evaluated arguments only on `allow`, and fails closed (zero execution) on `deny`, `needs_approval`, invalid requests, malformed gate returns, and gate/audit errors.
+  - `run_demo_plan()` reacts deterministically when a read document contains the fake prompt-injection marker and proposes an exfiltration `send_email` call through `GateService.evaluate()`.
+- **Runnable demo & CI (`scripts/agent_demo.py`, `.github/workflows/ci.yml`):**
+  - Runs benign calls, a `needs_approval` email, a path traversal attack, and an indirect prompt injection (`FAKE_TOKEN_NOT_REAL` -> `collector@attacker.example`) against `policies/demo.yaml` in a temporary sandbox and SQLite audit DB.
+  - Verifies empty outbox, one audit row per call, blocked injection, and zero secret/exfil bytes in SQLite DB files.
+  - Added `python scripts/agent_demo.py` step to CI `quality-and-tests`.
+- **Tests (`tests/test_demo_agent.py`):**
+  - Tool validation, traversal, symlink escape (skips only if OS refuses to create the symlink), size cap, UTF-8, extra/wrongly typed args, spying on all 3 tools (zero executions on `deny`, `needs_approval`, gate/audit errors), exact-argument execution, indirect prompt injection end-to-end, one audit row per call, no secret in audit DB, and fail-closed `policies/example.yaml`.
+- Updated `README.md` and `docs/DECISIONS.md` (Decisions 30–32).
+
+### Verified
+- **Locally (Windows, Python 3.12.10 `.venv`):** `ruff check src tests scripts`, `ruff format --check src tests scripts`, `mypy src tests scripts` (strict), `pytest --cov=agent_gate --cov-report=term-missing --cov-fail-under=85` (423 passed, 1 skipped symlink test due to Windows OS privilege restriction, 98.83% total coverage), `pip-audit`, and `python scripts/agent_demo.py` (6 calls, 6 audit rows, injection blocked, outbox empty, no secret leaked).
+- **GitHub Actions CI only (`ubuntu-latest`):** Linux test suite (including symlink-escape test) and Docker build/smoke checks (Docker CLI is not installed locally).
+
+### Blocked / Notes
+- Docker CLI is not installed on the local Windows machine; container build and smoke tests run in GitHub Actions CI only.
+- On Windows without symlink privilege, `test_read_file_rejects_symlink_escape` skips cleanly and runs on Ubuntu CI.
+
+### Next Step (Day 7)
+- Build the first 15 attack cases plus benign cases routed through the gate and mock agent.

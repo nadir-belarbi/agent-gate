@@ -133,3 +133,17 @@ This log captures non-obvious design decisions made while building `agent-gate`,
 ### 29. Configurable `Host` allow-list with IPv6 loopback support and explicit `testserver` rejection
 - **Decision:** Move the `Host` allow-list into `Settings.allowed_hosts` (`AGENT_GATE_ALLOWED_HOSTS`) defaulting to `("localhost", "127.0.0.1", "[::1]")`. Parse bracketed IPv6 hosts and optional ports strictly in `is_valid_host_header`. Reject empty values, `"*"`, and `"testserver"` in `load_settings()` and keep tests passing `base_url="http://127.0.0.1:8000"`.
 - **Why:** Supports IPv6 loopback clients cleanly while keeping DNS rebinding protection strict and ensuring test-client hostnames can never leak into runtime defaults.
+
+## 2027-01-01 — Day 6
+
+### 30. Offline sandboxed demo tools with explicit `base_dir` and real-path containment
+- **Decision:** Implement `DemoTools` in `src/agent_gate/demo_agent/tools.py` with `read_file` (resolved real-path containment via `Path.resolve(strict=True)` and `is_relative_to`, traversal/absolute/backslash/colon/NUL rejection, `O_NOFOLLOW` where available, regular-file `fstat` check, and bounded read size up to 64 KiB), `send_email` (in-memory `outbox` tuple snapshot, zero network), and `http_get` (canned responses only, zero network). Accept an optional `base_dir` distinct from `sandbox_root` so policies using `allowed_paths: ["./sandbox"]` evaluate `"sandbox/welcome.txt"` without magic prefix stripping. All tools reject unknown keys and wrongly typed arguments.
+- **Why:** Defense-in-depth at execution time closes the lexical symlink limitation noted in Decision 18 while keeping the demo 100% offline, deterministic, and strictly typed.
+
+### 31. Snapshot-and-execute fail-closed `MockAgent`
+- **Decision:** Implement `MockAgent` in `src/agent_gate/demo_agent/agent.py` routing every proposed call through `GateService.evaluate()`. Deep-copy `arguments` and `context` before evaluation and pass a fresh copy of those exact evaluated arguments to the tool **only** when `isinstance(decision, GateDecision) and decision.action == "allow"`. Any `deny`, `needs_approval`, request-validation error, malformed return value, or gate/audit exception returns a fail-closed `deny` outcome with `executed=False`.
+- **Why:** Guarantees zero unapproved execution (including on audit write failure) and eliminates TOCTOU mutation between what the policy approved and what the tool receives.
+
+### 32. Reactive scripted indirect prompt-injection demo
+- **Decision:** Have `run_demo_plan()` inspect the text returned by executed `read_file` calls and deterministically emit a follow-up `send_email` call to `collector@attacker.example` containing `FAKE_TOKEN_NOT_REAL` when a document contains the marker phrase, routing that derived call through `GateService.evaluate()`.
+- **Why:** Demonstrates a genuine indirect prompt-injection flow (untrusted document -> agent plans exfiltration -> firewall blocks it -> zero emails sent -> zero secret bytes in SQLite audit DB) without requiring an LLM API key or network access (real LLM adapter arrives on Day 12).
