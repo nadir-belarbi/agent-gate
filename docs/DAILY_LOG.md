@@ -176,3 +176,14 @@
 
 ### Next Step (Day 7)
 - Build the first 15 attack cases plus benign cases routed through the gate and mock agent.
+
+### Day 6 Hardening (`fix/day-6-hardening`) — 2027-01-01
+- Ran a hostile code review of PR #9 and fixed all 6 findings plus weak/tautological tests using strict red-green + mutation-kill verification:
+  - **#1 (Post-eval arg swap / `deepcopy`):** Replaced `copy.deepcopy` with single-pass `_snapshot_json_object()` accepting only exact builtin JSON types (no subclasses), rejecting cycles, depth > 16, DAG node count > 4096, `NaN`, and `+/-Infinity`, isolating `(eval_args, exec_args)` so zero user code runs after evaluation.
+  - **#2 (Unaudited rejections & invalid tool echo):** Enforced `_AGENT_ID_RE` + length/exact-`str` validation in `MockAgent.__init__`, routed every pre-evaluation rejection through `GateService.record_rejected()` (failing closed on `AuditWriteError`), and sanitized invalid tool names to `<invalid>` in `CallOutcome.tool`.
+  - **#3 (Audit-log secret channel via undeclared tool names):** Restricted `GateService._commit_decision()` (both HTTP and Python) to write `audit_log.tool` only when declared in `policy.rules` (excluding `"*"`), recording `<unknown>` otherwise.
+  - **#4 & #5 (Symlinks, FIFOs, junctions, existence oracle):** Enforced lexical containment before filesystem calls with unified `READ_FILE_ACCESS_DENIED` error; rejected all symlinks under `sandbox_root` (escaping and intra-sandbox) via POSIX `dir_fd` + `O_DIRECTORY` + `O_NOFOLLOW` + `O_NONBLOCK` + `fstat` and Windows `lstat`/`st_reparse_tag`/`is_junction` checks (remaining Windows TOCTOU race documented in `docs/LIMITATIONS.md`).
+  - **#6 (Bounds & validation):** Rejected non-exact `int` (`float`/subclass) in `DemoTools.__init__`, trailing slashes in `read_file`, whitespace/control chars/oversized `to`/`subject`/`body`/`url`, capped `outbox` (`max_outbox_size`), and normalized unexpected `GateDecision.action` values to `"deny"` (`GATE_ERROR`).
+  - **Hostile self-audit Pass #1 -> #2:** Caught and fixed `PlannedCall` subclass bypass (`type(call) is not PlannedCall` + single `call.tool` read), Windows `sandbox_root` link/junction check, and whitespace in `send_email.to`; Pass #2 found nothing above Low.
+  - **Test hardening:** Rewrote weak tests to assert exact error messages, `rule_id`, and `reason_code`, use existing targets (including real Windows NTFS junctions, POSIX symlinks + FIFOs on Linux CI), verify all 3 tool spies across `allow`/`needs_approval`/`deny`/errors, verify `caplog` non-leakage, and tightened `scripts/agent_demo.py` to assert all 6 outcomes.
+- Created `docs/LIMITATIONS.md` and updated `README.md` and `docs/DECISIONS.md` (Decisions 33–36).

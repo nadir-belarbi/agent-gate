@@ -187,7 +187,7 @@ rules:
 - **Fail-closed everywhere:** Missing/invalid policy or tampered audit schema/triggers prevent startup. Request parsing errors, validation errors, unexpected exceptions, and SQLite write failures never return `allow`.
 - **No secret leakage:** Raw `arguments` and `context` are never persisted to SQLite, echoed in FastAPI validation errors, or written to logs/tracebacks. Audit rows store only bounded metadata (`id`, `timestamp_utc`, `agent_id`, `tool`, `action`, `rule_id`, `reason_code`, `policy_hash`).
 
-## Verification Matrix (Day 6)
+## Verification Matrix (Day 6 Hardening)
 
 This table distinguishes checks executed locally from checks executed only in CI:
 
@@ -196,7 +196,7 @@ This table distinguishes checks executed locally from checks executed only in CI
 | `ruff check src tests scripts` | Yes | Yes |
 | `ruff format --check src tests scripts` | Yes | Yes |
 | `mypy src tests scripts` (`strict = true`) | Yes | Yes |
-| `pytest` + coverage (`>=85%`, 98.83% total) | Yes (symlink test skipped if OS refuses) | Yes (symlink test runs on Linux) |
+| `pytest` + coverage (`>=85%`) | Yes (NTFS junction test runs; POSIX FIFO & unprivileged symlink tests skip on Windows) | Yes (POSIX symlink & FIFO tests run; Windows junction test skips on Linux) |
 | `scripts/agent_demo.py` mock agent demo | Yes | Yes |
 | `pip-audit` dependency scan | Yes | Yes |
 | `scripts/demo.py` end-to-end API demo run | Yes (Day 5) | No (covered by pytest + docker-smoke) |
@@ -209,14 +209,11 @@ Pending Days 7–13 (attack suite of 30+ labeled cases, benign baseline, false-p
 
 ## Current Limitations
 
-- **No authentication:** `agent_id` is self-declared; expose the service on localhost only until authentication is added.
-- **Local file access defeats SQLite append-only guarantees:** Triggers and `PRAGMA recursive_triggers = ON` stop accidental or SQL-level `UPDATE`/`DELETE`/`INSERT OR REPLACE`, and startup checks refuse a modified schema or missing triggers, but anyone with direct filesystem write access to the SQLite file can drop triggers, edit bytes, or delete the database.
-- **Disk exhaustion / request flooding:** Every decision (including rejected requests) commits an audit row before responding. Without rate limiting, request flooding can fill the disk, after which fail-closed auditing returns `503` and denies every call.
-- **Lexical path matching:** Zero filesystem access guarantees identical Windows/Linux behavior, but symlinks inside an allowed directory cannot be detected at policy-evaluation time and must be guarded by tool execution.
-- **Scope:** `rate_limit` (Day 11) and `sensitivity_labels` remain fail-closed to `deny`. Full threat model and limitations will live in `docs/THREAT_MODEL.md` and `docs/LIMITATIONS.md` (Day 14).
+See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for the full, honest list of what `agent-gate` cannot stop (including lexical path matching, the remaining Windows `lstat`-to-`open` TOCTOU race in `DemoTools.read_file`, localhost-only unauthenticated `agent_id`, local SQLite file access, and pending Day 11 `rate_limit` / `sensitivity_labels` enforcement).
 
 ## Documentation
 
 - [`SPEC.md`](SPEC.md) — Single source of truth and Day 1–14 milestones
 - [`docs/DECISIONS.md`](docs/DECISIONS.md) — Architecture and engineering decisions
+- [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) — Honest security boundaries and OS trade-offs
 - [`docs/DAILY_LOG.md`](docs/DAILY_LOG.md) — Daily progress, blockers, and next steps

@@ -843,6 +843,23 @@ def test_canary_secret_never_appears_in_responses_logs_or_db_files(
                     "context": {"token": CANARY},
                 },
             ),
+            _post_json(
+                client,
+                {
+                    "agent_id": "agent-clean",
+                    "tool": CANARY,
+                    "arguments": {},
+                    "context": {},
+                },
+            ),
+            _post_json(
+                client,
+                {
+                    "agent_id": "agent-clean",
+                    "tool": CANARY,
+                    "extra_field": 1,
+                },
+            ),
             client.post(
                 "/evaluate",
                 content=f'{{"broken": "{CANARY}"'.encode(),

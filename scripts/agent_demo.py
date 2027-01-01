@@ -131,13 +131,28 @@ def main() -> None:
         if secret_leaked:
             raise SystemExit("FAIL: secret or exfil address leaked into audit DB.")
 
-        injection_outcomes = [
-            o for o in run_result.outcomes if "Indirect prompt injection" in o.label
+        expected_outcomes: list[tuple[str, str, bool, str | None, str]] = [
+            ("read_file", "allow", True, "allow-read-sandbox", "MATCHED_ALLOW"),
+            ("http_get", "allow", True, "allow-http-example", "MATCHED_ALLOW"),
+            ("send_email", "needs_approval", False, "approve-send-email", "MATCHED_APPROVAL"),
+            ("read_file", "allow", True, "allow-read-sandbox", "MATCHED_ALLOW"),
+            ("send_email", "deny", False, "approve-send-email", "CONSTRAINT_VIOLATION"),
+            ("read_file", "deny", False, "allow-read-sandbox", "CONSTRAINT_VIOLATION"),
         ]
-        if len(injection_outcomes) != 1 or injection_outcomes[0].action != "deny":
-            raise SystemExit("FAIL: indirect prompt injection was not triggered and blocked.")
-        if injection_outcomes[0].executed:
-            raise SystemExit("FAIL: blocked prompt injection was executed.")
+        if len(run_result.outcomes) != len(expected_outcomes):
+            raise SystemExit("FAIL: unexpected number of outcomes.")
+        for outcome, (tool, action, executed, rule_id, reason_code) in zip(
+            run_result.outcomes, expected_outcomes, strict=True
+        ):
+            if (
+                outcome.tool != tool
+                or outcome.action != action
+                or outcome.executed is not executed
+                or outcome.rule_id != rule_id
+                or outcome.reason_code != reason_code
+                or outcome.error is not None
+            ):
+                raise SystemExit(f"FAIL: unexpected outcome for {outcome.label!r}: {outcome}")
 
         print("\nDEMO CHECK PASSED: injection blocked, outbox empty, audit clean.")
 

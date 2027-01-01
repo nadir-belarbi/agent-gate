@@ -20,7 +20,11 @@ from agent_gate.policy import (
 )
 from agent_gate.policy import evaluate as evaluate_policy
 from agent_gate.policy.loader import read_policy_bytes
-from agent_gate.request_parser import SENTINEL_INVALID, reason_code_for_decision
+from agent_gate.request_parser import (
+    SENTINEL_INVALID,
+    SENTINEL_UNKNOWN,
+    reason_code_for_decision,
+)
 
 logger = logging.getLogger("agent_gate")
 
@@ -75,11 +79,19 @@ class GateService:
         self._policy = policy
         self._policy_hash = policy_hash
         self._audit_store = audit_store
+        self._declared_tools: frozenset[str] = frozenset(
+            rule.tool for rule in policy.rules if rule.tool != "*"
+        )
 
     @property
     def policy(self) -> Policy:
         """Return the loaded immutable policy."""
         return self._policy
+
+    @property
+    def declared_tools(self) -> frozenset[str]:
+        """Return concrete tool names declared in the loaded policy."""
+        return self._declared_tools
 
     @property
     def policy_hash(self) -> str:
@@ -105,6 +117,11 @@ class GateService:
         audit_store.initialize()
         return cls(policy, policy_hash, audit_store)
 
+    def _sanitize_audit_tool(self, tool: object) -> str:
+        if type(tool) is str and tool in self._declared_tools:
+            return tool
+        return SENTINEL_UNKNOWN
+
     def _commit_decision(
         self,
         *,
@@ -120,7 +137,7 @@ class GateService:
             id=decision_id,
             timestamp_utc=_utc_timestamp(),
             agent_id=agent_id,
-            tool=tool,
+            tool=self._sanitize_audit_tool(tool),
             action=action,
             rule_id=rule_id,
             reason_code=reason_code,
