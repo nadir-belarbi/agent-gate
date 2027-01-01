@@ -8,8 +8,10 @@ from agent_gate.demo_agent.agent import (
     run_demo_plan,
 )
 from agent_gate.demo_agent.tools import (
+    DEFAULT_MAX_OUTBOX_SIZE,
     DEFAULT_MAX_READ_BYTES,
     MAX_READ_BYTES_LIMIT,
+    READ_FILE_ACCESS_DENIED,
     CannedHttpResponse,
     DemoTools,
     EmailMessage,
@@ -17,8 +19,10 @@ from agent_gate.demo_agent.tools import (
 )
 
 __all__ = [
+    "DEFAULT_MAX_OUTBOX_SIZE",
     "DEFAULT_MAX_READ_BYTES",
     "MAX_READ_BYTES_LIMIT",
+    "READ_FILE_ACCESS_DENIED",
     "AgentRunResult",
     "CallOutcome",
     "CannedHttpResponse",
